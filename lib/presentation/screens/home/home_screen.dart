@@ -126,6 +126,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final isFullscreen = ref.watch(playerControllerProvider.select((s) => s.isFullscreen));
     final isPiPMode = ref.watch(playerControllerProvider.select((s) => s.isPiPMode));
 
+    // Take the keyboard back from the search box, or ESC would do nothing in
+    // fullscreen.
+    ref.listen(playerControllerProvider.select((s) => s.isFullscreen), (_, _) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _keyboardFocusNode.requestFocus();
+      });
+    });
+
     // Show fullscreen player if in OS fullscreen mode
     if (isFullscreen && currentChannel != null) {
       return KeyboardListener(

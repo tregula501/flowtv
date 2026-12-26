@@ -9,6 +9,7 @@ import '../../../data/datasources/local/drift/app_database.dart' show Channel;
 import '../../../l10n/app_localizations.dart';
 import '../../providers/multiview_provider.dart';
 import '../../providers/channel_provider.dart';
+import '../../providers/player_provider.dart';
 import '../../widgets/common/entrance.dart';
 import '../../widgets/common/skeleton.dart';
 
@@ -22,13 +23,36 @@ class MultiViewScreen extends ConsumerStatefulWidget {
 class _MultiViewScreenState extends ConsumerState<MultiViewScreen> {
   final _focusNode = FocusNode();
 
+  /// The channel that was playing on the home screen, resumed on the way out.
+  Channel? _interruptedChannel;
+
   @override
   void initState() {
     super.initState();
     // Enable multi-view when screen opens
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       ref.read(multiViewControllerProvider.notifier).enableMultiView();
+
+      // The main player would keep sounding underneath, with no control here
+      // to silence it, and hold one of the provider's connections.
+      final mainPlayer = ref.read(playerControllerProvider.notifier);
+      _interruptedChannel = mainPlayer.currentChannel;
+      if (_interruptedChannel != null) mainPlayer.stop();
     });
+  }
+
+  /// Runs for every way out: the arrow, ESC and system back.
+  Future<void> _onLeave() async {
+    final multiView = ref.read(multiViewControllerProvider.notifier);
+    final mainPlayer = ref.read(playerControllerProvider.notifier);
+    final interrupted = _interruptedChannel;
+
+    // Wait for the connections to close before opening another one.
+    await multiView.disableMultiView();
+    if (interrupted != null && mainPlayer.currentChannel == null) {
+      await mainPlayer.playChannel(interrupted);
+    }
   }
 
   @override
@@ -64,7 +88,11 @@ class _MultiViewScreenState extends ConsumerState<MultiViewScreen> {
     final l10n = AppLocalizations.of(context)!;
     final multiViewState = ref.watch(multiViewControllerProvider);
 
-    return KeyboardListener(
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _onLeave();
+      },
+      child: KeyboardListener(
       focusNode: _focusNode,
       onKeyEvent: _handleKeyEvent,
       autofocus: true,
@@ -75,14 +103,7 @@ class _MultiViewScreenState extends ConsumerState<MultiViewScreen> {
           title: Text(l10n.multiView),
           leading: IconButton(
             icon: const Icon(Icons.arrow_back),
-            onPressed: () async {
-              await ref
-                  .read(multiViewControllerProvider.notifier)
-                  .disableMultiView();
-              if (context.mounted) {
-                Navigator.pop(context);
-              }
-            },
+            onPressed: () => Navigator.pop(context),
           ),
           actions: [
             // Audio source indicator
@@ -174,6 +195,7 @@ class _MultiViewScreenState extends ConsumerState<MultiViewScreen> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
@@ -20,8 +22,48 @@ class FullscreenPlayerScreen extends ConsumerStatefulWidget {
 
 class _FullscreenPlayerScreenState
     extends ConsumerState<FullscreenPlayerScreen> {
+  static const _hideDelay = Duration(seconds: 3);
+
   bool _showControls = true;
-  bool _isHovering = false;
+  Timer? _hideTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleHide();
+    if (Platform.isAndroid || Platform.isIOS) {
+      // Sticky: a swipe from the edge shows the bars, then they hide again.
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    }
+  }
+
+  @override
+  void dispose() {
+    _hideTimer?.cancel();
+    if (Platform.isAndroid || Platform.isIOS) {
+      SystemChrome.setEnabledSystemUIMode(
+        SystemUiMode.manual,
+        overlays: SystemUiOverlay.values,
+      );
+    }
+    super.dispose();
+  }
+
+  /// Hide the title and controls once nothing has been touched for a while.
+  /// They stay up while the video is paused.
+  void _scheduleHide() {
+    _hideTimer?.cancel();
+    _hideTimer = Timer(_hideDelay, () {
+      if (mounted && ref.read(playerControllerProvider).isPlaying) {
+        setState(() => _showControls = false);
+      }
+    });
+  }
+
+  void _onActivity() {
+    if (!_showControls) setState(() => _showControls = true);
+    _scheduleHide();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -34,7 +76,9 @@ class _FullscreenPlayerScreenState
     final maxRetries = ref.watch(playerControllerProvider.select((s) => s.maxRetries));
     final bufferedDuration = ref.watch(playerControllerProvider.select((s) => s.bufferedDuration));
     final bufferSize = ref.watch(playerControllerProvider.select((s) => s.bufferSize));
-    final isPlaying = ref.watch(playerControllerProvider.select((s) => s.isPlaying));
+    ref.listen(playerControllerProvider.select((s) => s.isPlaying), (_, playing) {
+      if (playing) _scheduleHide();
+    });
     final playerController = ref.read(playerControllerProvider.notifier);
     final currentChannel = ref.watch(currentChannelProvider);
     // Keep the video edge-to-edge but offset the control overlays so they
@@ -190,37 +234,24 @@ class _FullscreenPlayerScreenState
           )
         : const SizedBox.shrink(key: ValueKey('noerror'));
 
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        // Exit fullscreen and go back
-        playerController.setFullscreen(false);
-        Navigator.of(context).pop();
-      },
-      child: Scaffold(
-        backgroundColor: Colors.black,
-        body: MouseRegion(
-        onEnter: (_) => setState(() {
-          _isHovering = true;
-          _showControls = true;
-        }),
-        onExit: (_) => setState(() {
-          _isHovering = false;
-          if (isPlaying) {
-            Future.delayed(const Duration(seconds: 3), () {
-              // Read fresh state to avoid stale closure
-              if (mounted && !_isHovering &&
-                  ref.read(playerControllerProvider).isPlaying) {
-                setState(() => _showControls = false);
-              }
-            });
-          }
-        }),
+    // System back is handled in app.dart. This screen is not a route, so
+    // popping from here would remove the only page of the app.
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: MouseRegion(
+        cursor: _showControls ? MouseCursor.defer : SystemMouseCursors.none,
+        onHover: (_) => _onActivity(),
         child: GestureDetector(
-          onTap: () => setState(() => _showControls = !_showControls),
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            setState(() => _showControls = !_showControls);
+            _scheduleHide();
+          },
           onDoubleTap: () => playerController.toggleFullscreen(),
           child: Stack(
+            // Without this the stack takes the size of its only unpositioned
+            // children, the overlays, and is 0x0 whenever they are empty.
+            fit: StackFit.expand,
             children: [
               // Video fills entire screen
               Positioned.fill(
@@ -324,13 +355,16 @@ class _FullscreenPlayerScreenState
                 bottom: _showControls ? mediaPadding.bottom : -80,
                 left: mediaPadding.left,
                 right: mediaPadding.right,
-                child: const VideoPlayerControls(),
+                // Using the controls keeps them on screen.
+                child: Listener(
+                  onPointerDown: (_) => _scheduleHide(),
+                  child: const VideoPlayerControls(autoHide: false),
+                ),
               ),
             ],
           ),
         ),
       ),
-    ),
     );
   }
 }

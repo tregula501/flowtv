@@ -10,7 +10,11 @@ import '../providers/player_provider.dart';
 import '../providers/channel_provider.dart';
 
 class VideoPlayerControls extends ConsumerStatefulWidget {
-  const VideoPlayerControls({super.key});
+  const VideoPlayerControls({super.key, this.autoHide = true});
+
+  /// Whether the bar hides itself when idle. Turned off in fullscreen, where
+  /// the screen hides the bar together with the title.
+  final bool autoHide;
 
   @override
   ConsumerState<VideoPlayerControls> createState() => _VideoPlayerControlsState();
@@ -31,7 +35,7 @@ class _VideoPlayerControlsState extends ConsumerState<VideoPlayerControls>
     _playPauseController = AnimationController(
       vsync: this,
       duration: MotionTokens.base,
-      value: ref.read(playerControllerProvider).isPlaying ? 1.0 : 0.0,
+      value: ref.read(playerControllerProvider).isActive ? 1.0 : 0.0,
     );
   }
 
@@ -49,6 +53,7 @@ class _VideoPlayerControlsState extends ConsumerState<VideoPlayerControls>
 
   void _scheduleHide() {
     _hideTimer?.cancel();
+    if (!widget.autoHide) return;
     _hideTimer = Timer(const Duration(seconds: 3), () {
       if (mounted && !_isHovering) {
         final isPlaying = ref.read(playerControllerProvider).isPlaying;
@@ -68,7 +73,7 @@ class _VideoPlayerControlsState extends ConsumerState<VideoPlayerControls>
 
     // Morph the play/pause icon when playback state changes. Presentation only —
     // it never triggers playback; the button's onPressed still drives playPause.
-    ref.listen(playerControllerProvider.select((s) => s.isPlaying), (_, playing) {
+    ref.listen(playerControllerProvider.select((s) => s.isActive), (_, playing) {
       if (context.reduceMotion) {
         _playPauseController.value = playing ? 1.0 : 0.0;
       } else if (playing) {
@@ -95,6 +100,7 @@ class _VideoPlayerControlsState extends ConsumerState<VideoPlayerControls>
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
         onTap: () {
+          if (!widget.autoHide) return;
           setState(() => _isVisible = !_isVisible);
           if (_isVisible) {
             _scheduleHide();
@@ -481,20 +487,19 @@ class _RefreshButton extends ConsumerWidget {
         color: isBuffering ? Colors.orange : Colors.white70,
       ),
       tooltip: l10n.refreshStream,
-      onPressed: isBuffering
-          ? null
-          : () async {
-              final controller = ref.read(playerControllerProvider.notifier);
-              await controller.refreshChannel(currentChannel);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(l10n.refreshingChannel(currentChannel.name)),
-                    duration: const Duration(seconds: 1),
-                  ),
-                );
-              }
-            },
+      // Stays enabled while buffering: a frozen stream is what it is for.
+      onPressed: () async {
+        final controller = ref.read(playerControllerProvider.notifier);
+        await controller.refreshChannel(currentChannel);
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(l10n.refreshingChannel(currentChannel.name)),
+              duration: const Duration(seconds: 1),
+            ),
+          );
+        }
+      },
     );
   }
 }

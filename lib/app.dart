@@ -141,9 +141,9 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
 
     if (state == AppLifecycleState.paused) {
       if (!_wasPlayingBeforePause) {
-        _wasPlayingBeforePause = playerState.isPlaying;
+        _wasPlayingBeforePause = playerState.isActive;
       }
-      if (playerState.isPlaying) {
+      if (playerState.isActive) {
         player.pause();
         AppLogger.debug('App backgrounded — paused playback');
       }
@@ -217,9 +217,13 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        // The fullscreen mobile player is a conditional build, not a route —
-        // system back should close it (like its back arrow) rather than
-        // exit the app.
+        // The players are conditional builds, not routes, so back has to undo
+        // them here, one step at a time: fullscreen, then the player, then
+        // the app.
+        if (ref.read(playerControllerProvider).isFullscreen) {
+          ref.read(playerControllerProvider.notifier).setFullscreen(false);
+          return;
+        }
         final currentChannel = ref.read(currentChannelProvider);
         if (currentChannel != null) {
           ref.read(playerControllerProvider.notifier).stop();
