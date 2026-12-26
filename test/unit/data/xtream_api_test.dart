@@ -304,7 +304,7 @@ void main() {
 
     test('getLiveStreamUrl should build correct URL', () {
       final url = client.getLiveStreamUrl(12345);
-      expect(url, 'http://example.com/user/pass/12345.m3u8');
+      expect(url, 'http://example.com/live/user/pass/12345.m3u8');
     });
 
     test('a login with special characters does not break the address', () {
@@ -315,13 +315,13 @@ void main() {
       );
       final uri = Uri.parse(client.getLiveStreamUrl(7));
       expect(uri.host, 'example.com');
-      expect(uri.pathSegments, ['me@mail', 'a/b?c#d e', '7.m3u8']);
+      expect(uri.pathSegments, ['live', 'me@mail', 'a/b?c#d e', '7.m3u8']);
       expect(uri.hasQuery || uri.hasFragment, isFalse);
     });
 
     test('getLiveStreamUrl should support custom format', () {
       final url = client.getLiveStreamUrl(12345, format: 'ts');
-      expect(url, 'http://example.com/user/pass/12345.ts');
+      expect(url, 'http://example.com/live/user/pass/12345.ts');
     });
 
     test('getVodStreamUrl should build correct URL', () {
@@ -351,7 +351,7 @@ void main() {
         password: 'pass',
       );
 
-      expect(clientWithSlash.getLiveStreamUrl(100), 'http://example.com/user/pass/100.m3u8');
+      expect(clientWithSlash.getLiveStreamUrl(100), 'http://example.com/live/user/pass/100.m3u8');
       expect(clientWithSlash.getVodStreamUrl(200), 'http://example.com/movie/user/pass/200.m3u8');
       expect(clientWithSlash.getSeriesStreamUrl(300), 'http://example.com/series/user/pass/300.m3u8');
     });
@@ -363,7 +363,7 @@ void main() {
         password: 'pass',
       );
 
-      expect(clientWithPort.getLiveStreamUrl(100), 'http://example.com:8080/user/pass/100.m3u8');
+      expect(clientWithPort.getLiveStreamUrl(100), 'http://example.com:8080/live/user/pass/100.m3u8');
     });
   });
 }

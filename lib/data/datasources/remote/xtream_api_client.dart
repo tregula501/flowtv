@@ -312,8 +312,10 @@ class XtreamApiClient {
       throw const ApiException('Authentication failed');
     }
     // Servers report a wrong or expired login with a normal answer.
-    if (const {'0', 'false'}.contains('${userInfo['auth'] ?? 1}')) {
-      final status = '${userInfo['status'] ?? ''}';
+    final status = '${userInfo['status'] ?? ''}';
+    if (const {'0', 'false'}.contains('${userInfo['auth'] ?? 1}') ||
+        const {'expired', 'banned', 'disabled'}
+            .contains(status.toLowerCase())) {
       throw ApiException(
         'The provider rejected the login'
         '${status.isEmpty ? '' : ' (account status: $status)'}',
@@ -392,7 +394,7 @@ class XtreamApiClient {
   String getLiveStreamUrl(int streamId, {String format = 'm3u8'}) {
     var url = serverUrl;
     if (!url.endsWith('/')) url += '/';
-    return '$url$_login/$streamId.$format';
+    return '${url}live/$_login/$streamId.$format';
   }
 
   /// Build stream URL for VOD.

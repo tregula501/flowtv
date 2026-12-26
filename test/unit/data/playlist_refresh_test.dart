@@ -168,6 +168,12 @@ void main() {
     });
 
     test('an accepted login is not', () async {
+      for (final status in ['Expired', 'Banned', 'Disabled']) {
+        pages['get_user_info'] =
+            '{"user_info":{"auth":1,"status":"$status","username":"u"}}';
+        await expectLater(client().authenticate(), throwsA(isA<ApiException>()),
+            reason: status);
+      }
       for (final auth in ['"auth":1,', '"auth":"1",', '"auth":true,', '']) {
         pages['get_user_info'] =
             '{"user_info":{$auth"status":"Active","username":5,"exp_date":17}}';

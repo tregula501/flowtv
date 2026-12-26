@@ -267,7 +267,7 @@ class _XmltvReader {
   String? _stop;
   String? _title;
   String? _description;
-  String? _category;
+  final List<String> _categories = [];
   String? _episode;
   String? _iconSrc;
 
@@ -311,7 +311,7 @@ class _XmltvReader {
         _stop = null;
         _title = null;
         _description = null;
-        _category = null;
+        _categories.clear();
         _episode = null;
         _iconSrc = null;
         _currentChild = null;
@@ -346,10 +346,19 @@ class _XmltvReader {
         // Only treat direct children (depth == 2) as data sources.
         if (_programmeDepth == 2) {
           switch (event.name) {
+            // Some come more than once: a title in several languages, an
+            // episode in several notations. Take the first.
             case 'title':
+              _currentChild = _title == null ? event.name : null;
             case 'desc':
-            case 'category':
+              _currentChild = _description == null ? event.name : null;
             case 'episode-num':
+              final isReadable = event.attributes
+                  .any((a) => a.name == 'system' && a.value == 'onscreen');
+              if (isReadable) _episode = null;
+              _currentChild = _episode == null ? event.name : null;
+            case 'category':
+              _categories.add('');
               _currentChild = event.name;
             case 'icon':
               // <icon> carries its data in the src attribute.
@@ -384,7 +393,7 @@ class _XmltvReader {
           case 'desc':
             _description = (_description ?? '') + text;
           case 'category':
-            _category = (_category ?? '') + text;
+            _categories.last += text;
           case 'episode-num':
             _episode = (_episode ?? '') + text;
         }
@@ -415,7 +424,7 @@ class _XmltvReader {
             startTime: startTime,
             endTime: endTime,
             description: _description,
-            category: _category,
+            category: _categories.isEmpty ? null : _categories.join(', '),
             episode: _episode,
             iconUrl: _iconSrc,
           ));

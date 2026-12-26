@@ -87,6 +87,23 @@ void main() {
     expect(result.programs.single.title, 'Tom & Jerry');
   });
 
+  test('keeps repeated elements apart', () async {
+    final result = await parser.parseFile(await write(utf8.encode(
+        '<tv><programme channel="a" start="20300101100000 +0000" '
+        'stop="20300101110000 +0000">'
+        '<title lang="en">Film</title><title lang="de">Kino</title>'
+        '<desc>One</desc><desc>Two</desc>'
+        '<category>Movie</category><category>Drama</category>'
+        '<episode-num system="xmltv_ns">0.1.</episode-num>'
+        '<episode-num system="onscreen">S1 E2</episode-num>'
+        '</programme></tv>')));
+    final program = result.programs.single;
+    expect(program.title, 'Film');
+    expect(program.description, 'One');
+    expect(program.category, 'Movie, Drama');
+    expect(program.episode, 'S1 E2');
+  });
+
   test('gives up quickly on broken markup', () async {
     final text = '<tv>${programme('a', '20300101100000', '20300101110000', 'x')}'
         '<programme><title>Goals < 3</title></programme>'
