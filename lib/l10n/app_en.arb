@@ -251,7 +251,8 @@
   "castPaused": "Paused",
   "castStopped": "Stopped",
   "castChannelUnavailable": "This channel is not sending anything right now.",
-  "castNotPlaying": "The TV did not play this channel.",
+  "castNotPlaying": "The TV is not playing this channel.",
+  "castStoppedOnTv": "Playback was stopped on the TV.",
   "castConnectedTo": "Connected to {device}",
   "@castConnectedTo": {
     "placeholders": {

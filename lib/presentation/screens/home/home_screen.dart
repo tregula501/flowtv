@@ -8,6 +8,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../../data/datasources/local/drift/app_database.dart' show Channel;
 import '../../providers/playlist_provider.dart';
+import '../../providers/cast_provider.dart';
 import '../../providers/channel_provider.dart';
 import '../../providers/watch_controller.dart';
 import '../../providers/player_provider.dart';
@@ -89,6 +90,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final currentChannel = ref.read(currentChannelProvider);
     if (currentChannel == null) return;
 
+    // These are for the player on this device. While casting, Space would open
+    // the channel here as well and take the connection away from the TV.
+    if (ref.read(castControllerProvider).isCasting) return;
+
     switch (event.logicalKey) {
       case LogicalKeyboardKey.keyF:
         ref.read(playerControllerProvider.notifier).toggleFullscreen();
@@ -135,8 +140,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       });
     });
 
-    // Show fullscreen player if in OS fullscreen mode
-    if (isFullscreen && currentChannel != null) {
+    // Show fullscreen player if in OS fullscreen mode. While casting there is no
+    // picture here, and its controls would open the channel a second time.
+    final isCasting = ref.watch(castControllerProvider.select((s) => s.isCasting));
+    if (isFullscreen && currentChannel != null && !isCasting) {
       return KeyboardListener(
         focusNode: _keyboardFocusNode,
         onKeyEvent: _handleKeyEvent,

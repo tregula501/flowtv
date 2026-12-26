@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:clock/clock.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 // ignore: implementation_imports
@@ -393,6 +394,10 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
   /// How far the current film has got. Zero for live channels.
   Duration get filmPosition => _filmPosition;
   Duration _filmPosition = Duration.zero;
+
+  /// When [stop] last gave up the connection to the provider.
+  DateTime? get releasedAt => _releasedAt;
+  DateTime? _releasedAt;
 
   /// Whether the current channel is playing or on its way to, rather than
   /// paused by the user.
@@ -909,6 +914,7 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     state = state.copyWith(isPrebuffering: false, bufferedDuration: Duration.zero);
     _retry.cancelRetry(_updateState);
     _filmPosition = Duration.zero;
+    if (_currentChannel != null) _releasedAt = clock.now();
     _currentChannel = null;
 
     // Disable mpv's auto-reconnect before stopping to ensure the HTTP

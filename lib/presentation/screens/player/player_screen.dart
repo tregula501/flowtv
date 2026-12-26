@@ -122,12 +122,13 @@ class PlayerScreen extends ConsumerWidget {
                     onPressed: () => playerController.togglePiPMode(),
                   ),
 
-                // Fullscreen button
-                IconButton(
-                  icon: const Icon(Icons.fullscreen, color: Colors.white70, size: 20),
-                  tooltip: l10n.fullscreen,
-                  onPressed: () => playerController.toggleFullscreen(),
-                ),
+                // Fullscreen button. While casting the picture is on the TV.
+                if (!ref.watch(castControllerProvider.select((s) => s.isCasting)))
+                  IconButton(
+                    icon: const Icon(Icons.fullscreen, color: Colors.white70, size: 20),
+                    tooltip: l10n.fullscreen,
+                    onPressed: () => playerController.toggleFullscreen(),
+                  ),
 
                 // Open in external player button (VLC) — desktop only
                 if (!Platform.isAndroid && !Platform.isIOS)

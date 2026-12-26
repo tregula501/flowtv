@@ -52,6 +52,15 @@ class CastService implements ICastService {
   /// The cast that was asked for last, if it has not failed or ended.
   CastMediaInfo? _media;
 
+  /// Where the TV was told to find it, once it was.
+  String? _loadedUrl;
+
+  /// What it was playing before that. It still reports on it for a while.
+  String? _previousUrl;
+
+  /// Whether a cast was cut off because the TV was gone for too long.
+  bool _wasInterrupted = false;
+
   /// Bumped by everything that starts or ends a cast. A cast takes many
   /// seconds to start and gives up if it is no longer wanted by then.
   int _castId = 0;
@@ -94,6 +103,9 @@ class CastService implements ICastService {
           await GoogleCastContext.instance.setSharedInstanceWithOptions(
         GoogleCastOptionsAndroid(
           appId: GoogleCastDiscoveryCriteria.kDefaultApplicationId,
+          // The stream is served from this app. Without it the TV would be left
+          // connected to nothing.
+          stopCastingOnAppTerminated: true,
         ),
       );
       AppLogger.info('Cast: Context initialized, result=$initResult');
@@ -167,25 +179,33 @@ class CastService implements ICastService {
                 : null,
             clearDevice: device == null,
             // Whatever was playing is not known to play any more. Keeping it
-            // would show a cast in progress on the next connection.
-            playbackState: isConnected ? null : CastPlaybackState.idle,
+            // would show a cast in progress on the next connection. After a
+            // short dropout there is one: the TV says how it is in a moment.
+            playbackState: !isConnected
+                ? CastPlaybackState.idle
+                : wasConnected || _loadedUrl == null
+                    ? null
+                    : CastPlaybackState.buffering,
           );
           _sessionController.add(_sessionState);
 
-          // Foreground service (partial wakelock + Wi-Fi lock) keeps the
-          // HLS proxy pipeline alive when the screen turns off mid-cast.
-          // It is kept through a short dropout: Android does not allow
-          // starting it again while the screen is off.
           if (isConnected) {
             _lostSessionTimer?.cancel();
-          }
-          if (isConnected && !wasConnected) {
-            unawaited(CastForegroundService.start(
-              deviceName: device?.friendlyName ?? 'Chromecast',
-            ),);
-          } else if (!isConnected && wasConnected) {
+            if (!wasConnected && _loadedUrl != null) _watchIdle();
+            if (!wasConnected && _wasInterrupted) {
+              // The TV is back, but its stream is gone. Say so and offer to
+              // start it again.
+              _wasInterrupted = false;
+              _sessionState =
+                  _sessionState.copyWith(failure: CastFailure.notPlaying);
+              _sessionController.add(_sessionState);
+            }
+          } else if (wasConnected && _media != null) {
             _lostSessionTimer?.cancel();
-            _lostSessionTimer = Timer(_lostSessionTimeout, releaseStream);
+            _lostSessionTimer = Timer(_lostSessionTimeout, () {
+              _wasInterrupted = true;
+              _stopServing();
+            });
           }
         },
         onError: (e) {
@@ -198,6 +218,20 @@ class CastService implements ICastService {
           GoogleCastRemoteMediaClient.instance.mediaStatusStream.listen(
         (status) {
           if (status == null) return;
+
+          // The TV also reports on what it played before, possibly in an earlier
+          // run of the app. That says nothing about this cast.
+          final address = status.mediaInformation?.contentId;
+          if (_media == null || _loadedUrl == null) {
+            _previousUrl = address ?? _previousUrl;
+            return;
+          }
+          // The same channel cast again can have the same address.
+          if (address != null &&
+              address == _previousUrl &&
+              address != _loadedUrl) {
+            return;
+          }
 
           CastPlaybackState playbackState;
           switch (status.playerState) {
@@ -219,6 +253,10 @@ class CastService implements ICastService {
               );
               if (status.idleReason == GoogleCastMediaIdleReason.error) {
                 _onPlaybackError();
+              } else if (status.idleReason ==
+                  GoogleCastMediaIdleReason.cancelled) {
+                _fail(CastFailure.stoppedOnTv);
+                return;
               }
           }
 
@@ -338,7 +376,9 @@ class CastService implements ICastService {
 
       try {
         await sessionStream
-            .where((state) => state.isConnected)
+            // Not just any TV: the previous one reports until it is gone.
+            .where((state) =>
+                state.isConnected && state.connectedDevice?.id == deviceInfo.id)
             .first
             .timeout(const Duration(seconds: 15));
         AppLogger.info('Cast: Connected successfully');
@@ -357,6 +397,7 @@ class CastService implements ICastService {
   Future<void> disconnect() async {
     _endCast();
     _lostSessionTimer?.cancel();
+    _wasInterrupted = false;
     try {
       await CastForegroundService.stop();
       await HlsProxyService.instance.stop();
@@ -375,10 +416,24 @@ class CastService implements ICastService {
   @override
   Future<void> releaseStream() async {
     if (_sessionState.isConnected) return;
-    _lostSessionTimer?.cancel();
-    if (!HlsProxyService.instance.isRunning && _media == null) return;
+    final hadSession = _wasInterrupted || _media != null;
+    _wasInterrupted = false;
+    if (!hadSession) return;
 
+    await _stopServing();
+    // Or the TV comes back later and takes over the player.
+    try {
+      await GoogleCastSessionManager.instance
+          .endSessionAndStopCasting()
+          .timeout(_endSessionTimeout);
+    } catch (e) {
+      AppLogger.warning('Cast: Could not end the lost session - $e');
+    }
+  }
+
+  Future<void> _stopServing() async {
     AppLogger.info('Cast: The TV is gone — no longer serving it');
+    _lostSessionTimer?.cancel();
     _endCast();
     await CastForegroundService.stop();
     await HlsProxyService.instance.stop();
@@ -388,6 +443,8 @@ class CastService implements ICastService {
   void _endCast() {
     _castId++;
     _media = null;
+    _previousUrl = _loadedUrl ?? _previousUrl;
+    _loadedUrl = null;
     _idleTimer?.cancel();
   }
 
@@ -486,6 +543,14 @@ class CastService implements ICastService {
       clearFailure: true,
     );
     _sessionController.add(_sessionState);
+
+    // Keeps the CPU, the Wi-Fi and with them the HLS proxy running when the
+    // screen turns off. Started right away: Android does not allow it any more
+    // once the screen is off.
+    unawaited(CastForegroundService.start(
+      deviceName: _sessionState.connectedDevice?.name ?? 'Chromecast',
+      title: media.title,
+    ),);
     return _load(media, _castId);
   }
 
@@ -536,19 +601,13 @@ class CastService implements ICastService {
       );
 
       AppLogger.info('Cast: Calling loadMedia...');
+      _loadedUrl = castUrl;
       await GoogleCastRemoteMediaClient.instance.loadMedia(
         mediaInfo,
         autoPlay: true,
       );
       if (castId != _castId) return false;
       _watchIdle();
-
-      // Refresh the foreground-service notification with the channel title
-      unawaited(CastForegroundService.start(
-        deviceName: _sessionState.connectedDevice?.name ?? 'Chromecast',
-        title: media.title,
-      ),);
-
       AppLogger.info('Cast: Media load request sent successfully');
       return true;
     } catch (e, stackTrace) {

@@ -24,7 +24,6 @@ class CastDeviceSheet extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
     final castState = ref.watch(castControllerProvider);
-    final castNotifier = ref.read(castControllerProvider.notifier);
     final watchController = ref.read(watchControllerProvider);
 
     return Padding(
@@ -111,8 +110,9 @@ class CastDeviceSheet extends ConsumerWidget {
                   const SizedBox(width: 8),
                   // Disconnect button
                   TextButton(
-                    onPressed: () async {
-                      await castNotifier.disconnect();
+                    onPressed: () {
+                      onClose();
+                      watchController.bringBack();
                     },
                     child: Text(l10n.disconnect),
                   ),
@@ -179,8 +179,13 @@ class CastDeviceSheet extends ConsumerWidget {
                               ),
                             );
 
-                            final connected =
-                                await castNotifier.connect(device);
+                            final connected = await watchController.connect(
+                              device,
+                              // From here the player shows how it is doing.
+                              onConnected: () {
+                                if (context.mounted) onClose();
+                              },
+                            );
                             messenger.hideCurrentSnackBar();
                             if (!connected) {
                               messenger.showSnackBar(
@@ -190,11 +195,7 @@ class CastDeviceSheet extends ConsumerWidget {
                                   backgroundColor: Colors.red,
                                 ),
                               );
-                              return;
                             }
-                            // From here the player shows how the cast is doing.
-                            if (context.mounted) onClose();
-                            await watchController.moveToTv(channel);
                           },
                   );
                 },

@@ -66,6 +66,9 @@ enum CastFailure {
 
   /// The TV refused the stream or never started it.
   notPlaying,
+
+  /// Someone has stopped it with the TV's remote or another phone.
+  stoppedOnTv,
 }
 
 /// Cast session state.

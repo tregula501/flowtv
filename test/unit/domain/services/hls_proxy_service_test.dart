@@ -11,6 +11,7 @@ void main() {
   late HttpServer provider;
   late HlsProxyService proxy;
   late List<Process> processes;
+  late List<List<String>> launches;
   late Set<Process> running;
   late List<String> requests;
   late int failures;
@@ -19,8 +20,12 @@ void main() {
   /// break off in ways an orderly HTTP server never would.
   late Map<String, Future<void> Function(Socket socket)> channels;
 
+  /// Paths that lead to another address.
+  late Map<String, String> redirects;
+
   const timing = HlsProxyTiming(
     ready: Duration(seconds: 4),
+    answer: Duration(milliseconds: 1500),
     stall: Duration(milliseconds: 600),
     giveUp: Duration(seconds: 2),
     retry: Duration(milliseconds: 100),
@@ -55,23 +60,28 @@ void main() {
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('hls_proxy_test');
     processes = [];
+    launches = [];
     running = {};
     requests = [];
     channels = {};
+    redirects = {};
     failures = 0;
 
     provider = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     provider.listen((request) async {
       requests.add(request.uri.path);
       final channel = channels[request.uri.path];
-      if (channel == null) {
+      if (channel == null && !redirects.containsKey(request.uri.path)) {
         request.response.statusCode = 503;
         return request.response.close();
+      }
+      if (redirects[request.uri.path] case final target?) {
+        return request.response.redirect(Uri.parse(target));
       }
       final socket = await request.response.detachSocket(writeHeaders: false);
       try {
         socket.write('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n');
-        await channel(socket);
+        await channel!(socket);
       } catch (_) {
         // The proxy hung up.
       } finally {
@@ -86,6 +96,7 @@ void main() {
         final process = await Process.start(dart, [fakeFfmpeg, ...args],
             workingDirectory: workingDir);
         processes.add(process);
+        launches.add(args);
         running.add(process);
         unawaited(process.exitCode.then((_) => running.remove(process)));
         return process;
@@ -120,6 +131,59 @@ void main() {
   Future<int> lastSegment(String address) async {
     final playlist = await get(address);
     return int.parse(RegExp(r'seg_(\d+)').allMatches(playlist!).last[1]!);
+  }
+
+  Future<void> until(bool Function() condition) async {
+    final waited = Stopwatch()..start();
+    while (!condition() && waited.elapsed < const Duration(seconds: 20)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }
+
+  /// A server like the ones providers redirect to: it allows one connection and
+  /// takes [answerAfter] to answer the first, second, ... request.
+  Future<({String url, int Function() accepted, int Function() refused})>
+      singleSlotServer(List<Duration> answerAfter) async {
+    var accepted = 0;
+    var refused = 0;
+    var isBusy = false;
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(server.close);
+    server.listen((socket) async {
+      if (isBusy) {
+        refused++;
+        socket.write('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
+        await socket.flush();
+        return socket.destroy();
+      }
+      isBusy = true;
+      final delay = answerAfter[accepted.clamp(0, answerAfter.length - 1)];
+      accepted++;
+      var isOpen = true;
+      void hangUp() {
+        if (isOpen) isBusy = false;
+        isOpen = false;
+        socket.destroy();
+      }
+
+      socket.listen((_) {}, onDone: hangUp, onError: (_) => hangUp());
+      unawaited(socket.done.then((_) {}, onError: (_) {}));
+      await Future<void>.delayed(delay);
+      try {
+        socket.write('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n');
+        while (isOpen) {
+          await sendChunk(socket, 'x' * 500);
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      } catch (_) {
+        // The proxy hung up.
+      }
+    });
+    return (
+      url: 'http://127.0.0.1:${server.port}/x',
+      accepted: () => accepted,
+      refused: () => refused,
+    );
   }
 
   test('serves a playlist and its segments', () async {
@@ -160,11 +224,49 @@ void main() {
     expect(await get(address!), isNotNull);
   });
 
+  test('waits longer for an answer than for the next data', () async {
+    final server = await singleSlotServer([const Duration(milliseconds: 1000)]);
+    redirects['/a'] = server.url;
+    expect(await proxy.start(url('a')), isNotNull);
+    expect(server.accepted(), 1);
+  });
+
+  test('closes the redirected connection too before opening another', () async {
+    final server = await singleSlotServer(
+        [const Duration(seconds: 30), const Duration(milliseconds: 50)]);
+    redirects['/a'] = server.url;
+    expect(await proxy.start(url('a')), isNotNull);
+    expect(server.accepted(), 2);
+    expect(server.refused(), 0);
+  });
+
+  test('deletes what killed casts have left behind, but not itself', () async {
+    final old = Directory('${temp.path}/cast_hls/sOLD');
+    await old.create(recursive: true);
+    await File('${old.path}/seg_1.ts').writeAsString('x');
+
+    channels['/a'] = sends(forever, (_) {});
+    final address = await proxy.start(url('a'));
+    expect(await old.exists(), isFalse);
+    expect(await get(address!), isNotNull);
+  });
+
+  test('gives up when data arrives but no video comes out', () async {
+    channels['/a'] = sends(const Duration(milliseconds: 500), (socket) async {
+      await sendChunk(socket, '?');
+      await sends(forever, (_) {})(socket);
+    });
+    expect(await proxy.start(url('a')), isNotNull);
+    await until(() => failures > 0);
+    expect(failures, 1);
+    expect(proxy.isRunning, isFalse);
+  });
+
   test('gives up and cleans up when the channel stays dead', () async {
     channels['/a'] = sends(const Duration(seconds: 1), (_) {});
     final address = await proxy.start(url('a'));
     channels.clear();
-    await Future<void>.delayed(const Duration(seconds: 5));
+    await until(() => failures > 0 && running.isEmpty);
 
     expect(failures, 1);
     expect(proxy.isRunning, isFalse);
@@ -180,21 +282,35 @@ void main() {
       await sends(forever, (_) {})(socket);
     });
     final address = await proxy.start(url('a'));
-    final before = await lastSegment(address!);
-    await Future<void>.delayed(const Duration(seconds: 3));
+    var last = 0;
+    await until(() => processes.length == 2);
+    final beforeRestart = await lastSegment(address!);
+    // The receiver must never see a number go back.
+    while (last < beforeRestart + 20) {
+      final segment = await lastSegment(address);
+      expect(segment, greaterThanOrEqualTo(last));
+      last = segment;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
 
+    expect(launches.map((args) => args.join(' ').contains('append_list')),
+        [false, true]);
     expect(processes, hasLength(2));
-    expect(await lastSegment(address), greaterThan(before));
     expect(failures, 0);
   });
 
   test('gives up when ffmpeg keeps crashing', () async {
-    channels['/a'] = sends(const Duration(milliseconds: 700), (socket) async {
+    // 5 segments, then a crash. Never long enough for giving up on output.
+    channels['/a'] = (socket) async {
+      for (var i = 0; i < 10; i++) {
+        await sendChunk(socket, 'x' * 500);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 500));
       await sendChunk(socket, '!');
       await Future<void>.delayed(const Duration(milliseconds: 100));
-    });
+    };
     await proxy.start(url('a'));
-    await Future<void>.delayed(const Duration(seconds: 9));
+    await until(() => failures > 0);
 
     expect(processes, hasLength(4));
     expect(failures, 1);
@@ -247,6 +363,24 @@ void main() {
     expect(requests, isEmpty);
     expect(running, isEmpty);
     expect(failures, 0);
+  });
+
+  test('stopping while ffmpeg is being launched leaves nothing behind',
+      () async {
+    final launched = Completer<Process>();
+    final slow = HlsProxyService.forTesting(
+      tempDir: temp,
+      timing: timing,
+      launchFfmpeg: (args, workingDir) => launched.future,
+    );
+    final start = slow.start(url('a'));
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await slow.stop();
+    final process = await Process.start(dart, [fakeFfmpeg]);
+    processes.add(process);
+    launched.complete(process);
+    expect(await start, isNull);
+    await process.exitCode.timeout(const Duration(seconds: 5));
   });
 
   test('stopping while starting leaves nothing behind', () async {

@@ -14,7 +14,6 @@ import '../../providers/channel_provider.dart';
 import '../../providers/watch_controller.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/cast_provider.dart';
-import '../../../domain/services/cast_types.dart';
 import '../../widgets/add_playlist_dialog.dart';
 import '../../widgets/cast_device_sheet.dart';
 import '../../widgets/cast_overlay.dart';
@@ -749,8 +748,8 @@ class _MobilePlayerScreenState extends ConsumerState<_MobilePlayerScreen> {
 
     // While casting, the overlay is the whole UI — never auto-hide the top
     // bar (it holds the back and cast buttons).
-    final isCasting = ref.watch(castControllerProvider.select(
-        (s) => s.isConnected && s.playbackState != CastPlaybackState.idle,),);
+    final isCasting =
+        ref.watch(castControllerProvider.select((s) => s.isCasting));
     // While the stream isn't delivering (spinner or error showing), keep the
     // controls pinned so the back button is always visible — a user staring
     // at a stalled stream shouldn't need to know that tapping reveals it.
@@ -1077,9 +1076,8 @@ class _MobilePlayerScreenState extends ConsumerState<_MobilePlayerScreen> {
                     // Local-player controls are meaningless while casting —
                     // play/pause here would reopen the stream locally and
                     // steal the IPTV connection slot from the cast proxy.
-                    final isCasting = ref.watch(castControllerProvider.select(
-                        (s) => s.isConnected &&
-                            s.playbackState != CastPlaybackState.idle,),);
+                    final isCasting = ref.watch(
+                        castControllerProvider.select((s) => s.isCasting),);
                     if (isCasting) return const SizedBox.shrink();
 
                     final isPlaying = ref.watch(playerControllerProvider.select((s) => s.isActive));

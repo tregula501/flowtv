@@ -97,6 +97,8 @@ class CastOverlay extends StatelessWidget {
         return l10n.castChannelUnavailable;
       case CastFailure.notPlaying:
         return l10n.castNotPlaying;
+      case CastFailure.stoppedOnTv:
+        return l10n.castStoppedOnTv;
     }
   }
 

@@ -324,6 +324,7 @@ class HlsProxyService {
 class HlsProxyTiming {
   const HlsProxyTiming({
     this.ready = const Duration(seconds: 25),
+    this.answer = const Duration(seconds: 20),
     this.stall = const Duration(seconds: 8),
     this.giveUp = const Duration(seconds: 60),
     this.healthy = const Duration(seconds: 60),
@@ -333,10 +334,14 @@ class HlsProxyTiming {
   /// How long a channel may take until there is something to play.
   final Duration ready;
 
-  /// How long the provider may stay silent before the connection is replaced.
+  /// How long the provider may take to answer a request. Some start the channel
+  /// first.
+  final Duration answer;
+
+  /// How long a stream may go silent before its connection is replaced.
   final Duration stall;
 
-  /// How long to keep reconnecting to a channel that sends nothing.
+  /// How long to keep going without producing any new video.
   final Duration giveUp;
 
   /// How long ffmpeg has to run for its earlier crashes to be forgotten.
@@ -375,6 +380,9 @@ class _ProxySession {
   static final _segmentPattern = RegExp(r'^/seg_\d+\.ts$');
   static final _segmentRefPattern = RegExp(r'seg_\d+\.ts');
 
+  /// The folders of the sessions that are alive.
+  static final _liveDirs = <String>{};
+
   final String url;
   final Future<Process?> Function(List<String> args, String workingDir)
       _launchFfmpeg;
@@ -393,7 +401,7 @@ class _ProxySession {
   final _ffmpegAge = Stopwatch();
   int _ffmpegRestarts = 0;
 
-  final _sinceData = Stopwatch();
+  Timer? _outputCheck;
 
   /// Whether the stream could be served. Completes when that is decided.
   Future<bool> get ready => _ready.future;
@@ -434,6 +442,8 @@ class _ProxySession {
     final base = Directory('${(await tempDir()).path}/cast_hls');
     await base.create(recursive: true);
     final dir = _dir = await base.createTemp('s');
+    _liveDirs.add(dir.path);
+    await _deleteLeftovers(base);
     if (_isClosed) {
       await _deleteFiles();
       return false;
@@ -450,7 +460,7 @@ class _ProxySession {
 
     if (!await _startFfmpeg()) return false;
 
-    _sinceData.start();
+    _watchOutput(dir);
     unawaited(_fetchLoop());
 
     if (!await _waitForManifest(dir)) {
@@ -468,6 +478,7 @@ class _ProxySession {
     _closing.complete();
     if (!_ready.isCompleted) _ready.complete(false);
 
+    _outputCheck?.cancel();
     // Closing the client aborts the stream being pumped into ffmpeg.
     _client?.close(force: true);
     _killFfmpeg();
@@ -487,11 +498,50 @@ class _ProxySession {
   }
 
   Future<void> _deleteFiles() async {
+    final dir = _dir;
+    if (dir == null) return;
+    _liveDirs.remove(dir.path);
     try {
-      await _dir?.delete(recursive: true);
+      await dir.delete(recursive: true);
     } catch (_) {
-      // Still in use by a dying ffmpeg. It is the cache directory.
+      // Still in use by a dying ffmpeg. The next cast deletes it.
     }
+  }
+
+  /// Delete what casts have left behind that were killed with the app.
+  static Future<void> _deleteLeftovers(Directory base) async {
+    try {
+      await for (final entry in base.list()) {
+        if (!_liveDirs.contains(entry.path)) await entry.delete(recursive: true);
+      }
+    } catch (e) {
+      AppLogger.warning('HLS proxy: Could not delete old files — $e');
+    }
+  }
+
+  /// Give up when no new video comes out any more, whatever the reason: a dead
+  /// channel, a provider that answers with something else, a stuck ffmpeg.
+  void _watchOutput(Directory dir) {
+    final playlist = File('${dir.path}/live.m3u8');
+    final sinceNewVideo = Stopwatch()..start();
+    var last = '';
+    _outputCheck = Timer.periodic(_timing.giveUp ~/ 10, (_) async {
+      try {
+        final segments = _segmentRefPattern
+            .allMatches(await playlist.readAsString())
+            .map((m) => m[0])
+            .join();
+        if (segments != last) {
+          last = segments;
+          sinceNewVideo.reset();
+        }
+      } catch (_) {
+        // Not there yet, or being written.
+      }
+      if (sinceNewVideo.elapsed >= _timing.giveUp) {
+        await _fail('no new video for ${_timing.giveUp.inSeconds}s');
+      }
+    });
   }
 
   /// Wait, but no longer than this session lives.
@@ -614,14 +664,9 @@ class _ProxySession {
   // ---------------------------------------------------------------------------
 
   Future<void> _fetchLoop() async {
-    final client = _client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10);
     var failures = 0;
 
     while (!_isClosed) {
-      if (_sinceData.elapsed >= _timing.giveUp) {
-        return _fail('the channel stopped sending');
-      }
       final ffmpeg = _ffmpeg;
       if (ffmpeg == null) {
         // ffmpeg is restarting
@@ -629,14 +674,18 @@ class _ProxySession {
         continue;
       }
 
-      HttpClientRequest? request;
+      // One client per attempt. Closing it is the only way to be sure that every
+      // connection it has opened is gone, also those after a redirect. The
+      // provider would count them and refuse the next one.
+      final client = _client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 10);
       try {
-        request = await client.getUrl(Uri.parse(url));
+        final request = await client.getUrl(Uri.parse(url));
         if (_isClosed) return;
         request.followRedirects = true;
         request.maxRedirects = 5;
         request.headers.set(HttpHeaders.userAgentHeader, _userAgent);
-        final response = await request.close().timeout(_timing.stall);
+        final response = await request.close().timeout(_timing.answer);
 
         if (response.statusCode < 200 || response.statusCode >= 300) {
           throw HttpException('status ${response.statusCode}');
@@ -648,7 +697,6 @@ class _ProxySession {
         var receivedAny = false;
         await ffmpeg.stdin.addStream(_untilBroken(response).map((data) {
           receivedAny = true;
-          _sinceData.reset();
           return data;
         }));
         if (_isClosed) return;
@@ -659,8 +707,7 @@ class _ProxySession {
         AppLogger.error('HLS proxy: Upstream/pipe error — $e; reconnecting');
         failures++;
       } finally {
-        // Give up the connection, or the provider keeps counting it.
-        request?.abort();
+        client.close(force: true);
       }
       await _pause(
           failures == 0 ? _timing.retry ~/ 2 : _timing.retry * min(failures, 5));

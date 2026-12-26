@@ -1,8 +1,12 @@
+import 'dart:async';
+
+import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flowtv/data/datasources/local/drift/app_database.dart';
 import 'package:flowtv/domain/services/cast_types.dart';
 import 'package:flowtv/presentation/providers/cast_provider.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
+import 'package:flowtv/presentation/providers/multiview_provider.dart';
 import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/providers/watch_controller.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -26,12 +30,30 @@ class _FakePlayer extends PlayerControllerNotifier {
   @override
   PlayerState build() => const PlayerState();
 
-  @override
-  Future<void> playChannel(Channel channel) async =>
-      log.add('play ${channel.name}');
+  Channel? _channel;
+  DateTime? _releasedAt;
 
   @override
-  Future<void> stop() async => log.add('stop');
+  Channel? get currentChannel => _channel;
+
+  @override
+  DateTime? get releasedAt => _releasedAt;
+
+  @override
+  bool get isPlaybackWanted => _channel != null;
+
+  @override
+  Future<void> playChannel(Channel channel) async {
+    log.add('play ${channel.name}');
+    _channel = channel;
+  }
+
+  @override
+  Future<void> stop() async {
+    log.add('stop');
+    if (_channel != null) _releasedAt = clock.now();
+    _channel = null;
+  }
 }
 
 class _FakeCast extends CastControllerNotifier {
@@ -40,6 +62,16 @@ class _FakeCast extends CastControllerNotifier {
 
   void setConnected(bool connected) => state = state.copyWith(
       sessionState: CastSessionState(isConnected: connected));
+
+  /// Whether the TV answers, once it does.
+  Completer<bool>? answer;
+
+  @override
+  Future<bool> connect(CastDeviceInfo device) async {
+    final connected = await (answer = Completer()).future;
+    if (connected) setConnected(true);
+    return connected;
+  }
 
   @override
   Future<void> disconnect() async {
@@ -59,6 +91,9 @@ class _FakeCast extends CastControllerNotifier {
     String contentType = 'application/x-mpegurl',
   }) async {
     log.add('cast $title');
+    state = state.copyWith(
+        sessionState: const CastSessionState(
+            isConnected: true, playbackState: CastPlaybackState.playing));
     return true;
   }
 }
@@ -116,6 +151,9 @@ void main() {
 
   test('moving to the TV frees the connection first', () {
     run((async, watch, tv, container) {
+      watch.watch(a);
+      async.flushMicrotasks();
+      log.clear();
       tv.setConnected(true);
       watch.moveToTv(a);
       async.elapse(const Duration(milliseconds: 3900));
@@ -130,23 +168,191 @@ void main() {
 
   test('picking another channel while moving casts only the new one', () {
     run((async, watch, tv, container) {
+      watch.watch(a);
+      async.flushMicrotasks();
+      log.clear();
       tv.setConnected(true);
       watch.moveToTv(a);
       async.elapse(const Duration(seconds: 2));
       watch.watch(b);
+      async.elapse(const Duration(milliseconds: 1900));
+      expect(log, ['stop'], reason: 'the provider still needs its 4 s');
       async.elapse(const Duration(seconds: 10));
       expect(log, ['stop', 'cast C2']);
     });
   });
 
+  test('stops what plays here when a TV has connected by itself', () {
+    run((async, watch, tv, container) {
+      watch.watch(a);
+      async.flushMicrotasks();
+      log.clear();
+      tv.setConnected(true);
+      watch.watch(b);
+      async.elapse(const Duration(milliseconds: 3900));
+      expect(log, ['stop']);
+      async.elapse(const Duration(seconds: 1));
+      expect(log, ['stop', 'cast C2']);
+    });
+  });
+
+  test('waits for the connection of a player that was just closed', () {
+    run((async, watch, tv, container) {
+      watch.watch(a);
+      async.flushMicrotasks();
+      container.read(currentChannelProvider.notifier).select(null);
+      container.read(playerControllerProvider.notifier).stop();
+      async.elapse(const Duration(seconds: 1));
+      log.clear();
+
+      tv.setConnected(true);
+      watch.watch(b);
+      async.elapse(const Duration(milliseconds: 2900));
+      expect(log, isEmpty);
+      async.elapse(const Duration(milliseconds: 200));
+      expect(log, ['cast C2']);
+    });
+  });
+
+  test('closing the player while moving does not start the TV', () {
+    run((async, watch, tv, container) {
+      watch.watch(a);
+      async.flushMicrotasks();
+      log.clear();
+      tv.setConnected(true);
+      watch.moveToTv(a);
+      async.elapse(const Duration(seconds: 1));
+      container.read(currentChannelProvider.notifier).select(null);
+      async.elapse(const Duration(seconds: 10));
+      expect(log, ['stop']);
+      expect(container.read(castControllerProvider).isPreparing, isFalse);
+    });
+  });
+
+  test('picking the channel that is on the TV leaves it alone', () {
+    run((async, watch, tv, container) {
+      tv.setConnected(true);
+      watch.watch(a);
+      async.elapse(const Duration(seconds: 1));
+      watch.watch(a);
+      async.elapse(const Duration(seconds: 1));
+      expect(log, ['cast C1']);
+
+      tv.state = tv.state.copyWith(
+          sessionState: const CastSessionState(
+              isConnected: true, failure: CastFailure.notPlaying));
+      watch.watch(a);
+      async.elapse(const Duration(seconds: 1));
+      expect(log, ['cast C1', 'cast C1'], reason: 'Retry has to work');
+    });
+  });
+
+  group('connecting', () {
+    final device = CastDeviceInfo(id: 'tv', name: 'TV');
+
+    test('moves what is being watched by then', () {
+      run((async, watch, tv, container) {
+        watch.watch(a);
+        async.flushMicrotasks();
+        final results = <bool>[];
+        var connected = 0;
+        watch
+            .connect(device, onConnected: () => connected++)
+            .then(results.add);
+        async.elapse(const Duration(seconds: 10));
+        watch.watch(b);
+        async.flushMicrotasks();
+        log.clear();
+
+        tv.answer!.complete(true);
+        async.elapse(const Duration(seconds: 10));
+        expect(log, ['stop', 'cast C2']);
+        expect(container.read(currentChannelProvider), b);
+        expect(results, [true]);
+        expect(connected, 1);
+      });
+    });
+
+    test('does not open a player that was closed meanwhile', () {
+      run((async, watch, tv, container) {
+        watch.watch(a);
+        async.flushMicrotasks();
+        watch.connect(device);
+        async.elapse(const Duration(seconds: 10));
+        container.read(currentChannelProvider.notifier).select(null);
+        container.read(playerControllerProvider.notifier).stop();
+        async.flushMicrotasks();
+        log.clear();
+
+        tv.answer!.complete(true);
+        async.elapse(const Duration(seconds: 10));
+        expect(log, isEmpty);
+        expect(container.read(currentChannelProvider), isNull);
+      });
+    });
+
+    test('leaves the player alone when the TV does not answer', () {
+      run((async, watch, tv, container) {
+        watch.watch(a);
+        async.flushMicrotasks();
+        log.clear();
+        final results = <bool>[];
+        watch.connect(device).then(results.add);
+        async.flushMicrotasks();
+        tv.answer!.complete(false);
+        async.elapse(const Duration(seconds: 10));
+        expect(results, [false]);
+        expect(log, isEmpty);
+      });
+    });
+  });
+
+  group('multi-view', () {
+    test('keeps the channel for later when the cast is stopped', () {
+      run((async, watch, tv, container) {
+        tv.setConnected(true);
+        watch.watch(a);
+        async.elapse(const Duration(seconds: 1));
+        final multiView =
+            container.read(multiViewControllerProvider.notifier)..enter();
+        watch.bringBack();
+        async.elapse(const Duration(seconds: 10));
+        expect(log, ['cast C1', 'disconnect', 'release'],
+            reason: 'nothing may sound underneath');
+
+        multiView.leave();
+        async.elapse(const Duration(seconds: 10));
+        expect(log.last, 'play C1');
+      });
+    });
+
+    test('does not play here on closing while a TV is connected', () {
+      run((async, watch, tv, container) {
+        watch.watch(a);
+        async.flushMicrotasks();
+        final multiView =
+            container.read(multiViewControllerProvider.notifier)..enter();
+        async.flushMicrotasks();
+        log.clear();
+        tv.setConnected(true);
+        multiView.leave();
+        async.elapse(const Duration(seconds: 10));
+        expect(log, isEmpty);
+      });
+    });
+  });
+
   test('plays here again if the TV is lost while moving', () {
     run((async, watch, tv, container) {
+      watch.watch(a);
+      async.flushMicrotasks();
+      log.clear();
       tv.setConnected(true);
       watch.moveToTv(a);
       async.elapse(const Duration(seconds: 2));
       tv.setConnected(false);
       async.elapse(const Duration(seconds: 10));
-      expect(log, ['stop', 'play C1']);
+      expect(log, ['stop', 'release', 'play C1']);
       expect(container.read(castControllerProvider).isPreparing, isFalse);
     });
   });
@@ -160,7 +366,7 @@ void main() {
       async.elapse(const Duration(milliseconds: 1900));
       expect(log, ['cast C1', 'disconnect']);
       async.elapse(const Duration(milliseconds: 200));
-      expect(log, ['cast C1', 'disconnect', 'play C1']);
+      expect(log, ['cast C1', 'disconnect', 'release', 'play C1']);
     });
   });
 

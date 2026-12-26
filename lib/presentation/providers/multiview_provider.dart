@@ -8,6 +8,7 @@ import '../../data/datasources/local/drift/app_database.dart' show Channel;
 import '../../core/utils/logger.dart';
 import '../../core/utils/mpv_buffer_config.dart';
 import '../../core/models/buffer_size.dart';
+import 'cast_provider.dart';
 import 'channel_provider.dart';
 import 'player_provider.dart'
     show
@@ -305,6 +306,8 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
     final interrupted = _interrupted;
     _interrupted = null;
     if (interrupted == null) return;
+    // It has moved to the TV meanwhile.
+    if (ref.read(castControllerProvider).isConnected) return;
 
     // The player may have been closed, or used for something else, by now.
     final mainPlayer = ref.read(playerControllerProvider.notifier);
