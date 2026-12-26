@@ -9,6 +9,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../../../data/datasources/local/drift/app_database.dart' show Channel;
 import '../../providers/playlist_provider.dart';
 import '../../providers/channel_provider.dart';
+import '../../providers/watch_controller.dart';
 import '../../providers/player_provider.dart';
 import '../../widgets/category_sidebar.dart';
 import '../../widgets/channel_grid.dart';
@@ -547,9 +548,7 @@ class _ChannelContent extends ConsumerWidget {
                     channel: channel,
                     isPlaying: isPlaying,
                     onTap: () {
-                      ref.read(currentChannelProvider.notifier).select(channel);
-                      ref.read(playerControllerProvider.notifier).playChannel(channel);
-                      ref.read(channelManagerProvider).markAsWatched(channel.id);
+                      ref.read(watchControllerProvider).watch(channel);
                     },
                   );
                 },
@@ -577,9 +576,7 @@ class _ChannelContent extends ConsumerWidget {
                   channel: channel,
                   isPlaying: isPlaying,
                   onTap: () {
-                    ref.read(currentChannelProvider.notifier).select(channel);
-                    ref.read(playerControllerProvider.notifier).playChannel(channel);
-                    ref.read(channelManagerProvider).markAsWatched(channel.id);
+                    ref.read(watchControllerProvider).watch(channel);
                   },
                   onFavoriteToggle: () {
                     ref.read(channelManagerProvider).toggleFavorite(channel.id);

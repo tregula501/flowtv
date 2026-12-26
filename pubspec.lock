@@ -346,10 +346,10 @@ packages:
     dependency: "direct main"
     description:
       name: flutter_chrome_cast
-      sha256: "2d87e9dc8c625faaf13fc2c8036ebe6e4675f358e36e646e7d18c18973108279"
+      sha256: e6f769ffd30be0ac79cab00cb82c9db3956ffc718c5199f75cd5e53d2be86976
       url: "https://pub.dev"
     source: hosted
-    version: "1.4.1"
+    version: "1.4.8"
   flutter_driver:
     dependency: transitive
     description: flutter

@@ -25,6 +25,8 @@ class CastService implements ICastService {
   static CastService get instance => _syncInstance ??= CastService._();
 
   CastService._() {
+    HlsProxyService.instance.onFailed =
+        () => _fail(CastFailure.channelUnavailable);
     _init();
   }
 
@@ -47,12 +49,27 @@ class CastService implements ICastService {
   Timer? _discoveryDebounce;
   Set<String> _lastDeviceKeys = {};
 
-  // Auto-retry state for stream errors
-  CastMediaInfo? _lastMedia;
-  int _retryCount = 0;
-  static const _maxRetries = 3;
-  Timer? _retryTimer;
-  bool _hasEverPlayed = false; // Guard: only auto-retry after playback started
+  /// The cast that was asked for last, if it has not failed or ended.
+  CastMediaInfo? _media;
+
+  /// Bumped by everything that starts or ends a cast. A cast takes many
+  /// seconds to start and gives up if it is no longer wanted by then.
+  int _castId = 0;
+
+  bool _hasPlayed = false;
+  bool _hasRetried = false;
+  DateTime? _lastErrorAt;
+
+  // Runs while the TV sits idle although it was told to play something.
+  Timer? _idleTimer;
+  static const _idleTimeout = Duration(seconds: 40);
+
+  // Runs while the session is gone. The plugin reports a short network dropout
+  // the same way as a session that has ended for good.
+  Timer? _lostSessionTimer;
+  static const _lostSessionTimeout = Duration(seconds: 30);
+
+  static const _endSessionTimeout = Duration(seconds: 3);
 
   // Session state
   final _sessionController = StreamController<CastSessionState>.broadcast();
@@ -149,17 +166,26 @@ class CastService implements ICastService {
                   )
                 : null,
             clearDevice: device == null,
+            // Whatever was playing is not known to play any more. Keeping it
+            // would show a cast in progress on the next connection.
+            playbackState: isConnected ? null : CastPlaybackState.idle,
           );
           _sessionController.add(_sessionState);
 
           // Foreground service (partial wakelock + Wi-Fi lock) keeps the
           // HLS proxy pipeline alive when the screen turns off mid-cast.
+          // It is kept through a short dropout: Android does not allow
+          // starting it again while the screen is off.
+          if (isConnected) {
+            _lostSessionTimer?.cancel();
+          }
           if (isConnected && !wasConnected) {
             unawaited(CastForegroundService.start(
               deviceName: device?.friendlyName ?? 'Chromecast',
             ),);
           } else if (!isConnected && wasConnected) {
-            unawaited(CastForegroundService.stop());
+            _lostSessionTimer?.cancel();
+            _lostSessionTimer = Timer(_lostSessionTimeout, releaseStream);
           }
         },
         onError: (e) {
@@ -177,9 +203,7 @@ class CastService implements ICastService {
           switch (status.playerState) {
             case CastMediaPlayerState.playing:
               playbackState = CastPlaybackState.playing;
-              // Stream is playing — reset retry counter and mark as started
-              _retryCount = 0;
-              _hasEverPlayed = true;
+              _hasPlayed = true;
             case CastMediaPlayerState.paused:
               playbackState = CastPlaybackState.paused;
             case CastMediaPlayerState.buffering:
@@ -191,22 +215,22 @@ class CastService implements ICastService {
               playbackState = CastPlaybackState.idle;
               AppLogger.info(
                 'Cast: Idle state — idleReason=${status.idleReason}, '
-                'hasEverPlayed=$_hasEverPlayed, '
-                'lastMedia=${_lastMedia?.title}, '
-                'retryCount=$_retryCount',
+                'hasPlayed=$_hasPlayed, media=${_media?.title}',
               );
-              // Only retry ONCE before playback starts (Chromecast often
-              // needs a re-load after initial buffering). After playback
-              // has started, do NOT retry — the idle errors are transient
-              // buffering gaps, and calling loadMedia again resets the
-              // player causing visible freezes.
-              if (status.idleReason == GoogleCastMediaIdleReason.error &&
-                  _lastMedia != null &&
-                  _sessionState.isConnected &&
-                  !_hasEverPlayed &&
-                  _retryCount == 0) {
-                _scheduleRetry();
+              if (status.idleReason == GoogleCastMediaIdleReason.error) {
+                _onPlaybackError();
               }
+          }
+
+          if (playbackState != CastPlaybackState.idle) {
+            _idleTimer?.cancel();
+          } else if (_media != null) {
+            // Idle between being told to play and playing, or between two
+            // attempts. That is part of a cast in progress until it fails.
+            _watchIdle();
+            playbackState = _hasPlayed
+                ? CastPlaybackState.buffering
+                : CastPlaybackState.loading;
           }
 
           _sessionState = _sessionState.copyWith(
@@ -331,20 +355,54 @@ class CastService implements ICastService {
 
   @override
   Future<void> disconnect() async {
+    _endCast();
+    _lostSessionTimer?.cancel();
     try {
-      _retryTimer?.cancel();
-      _lastMedia = null;
-      _retryCount = 0;
-      _hasEverPlayed = false;
       await CastForegroundService.stop();
       await HlsProxyService.instance.stop();
-      await GoogleCastSessionManager.instance.endSessionAndStopCasting();
-      _sessionState = const CastSessionState();
-      _sessionController.add(_sessionState);
+      await GoogleCastSessionManager.instance
+          .endSessionAndStopCasting()
+          .timeout(_endSessionTimeout);
       AppLogger.info('Cast: Disconnected');
     } catch (e) {
       AppLogger.error('Cast: Disconnect failed - $e');
+    } finally {
+      _sessionState = const CastSessionState();
+      _sessionController.add(_sessionState);
     }
+  }
+
+  @override
+  Future<void> releaseStream() async {
+    if (_sessionState.isConnected) return;
+    _lostSessionTimer?.cancel();
+    if (!HlsProxyService.instance.isRunning && _media == null) return;
+
+    AppLogger.info('Cast: The TV is gone — no longer serving it');
+    _endCast();
+    await CastForegroundService.stop();
+    await HlsProxyService.instance.stop();
+  }
+
+  /// Forget the current cast. Whatever is still starting it gives up.
+  void _endCast() {
+    _castId++;
+    _media = null;
+    _idleTimer?.cancel();
+  }
+
+  /// The current cast cannot go on. Free the provider's connection and say so.
+  Future<void> _fail(CastFailure failure) async {
+    if (_media == null) return;
+    AppLogger.error('Cast: Failed - ${failure.name}');
+    _endCast();
+    _sessionState = _sessionState.copyWith(
+      playbackState: CastPlaybackState.idle,
+      failure: failure,
+    );
+    _sessionController.add(_sessionState);
+    await CastForegroundService.stop();
+    await HlsProxyService.instance.stop();
   }
 
   /// Detect content type from a URL's extension (no network).
@@ -378,39 +436,36 @@ class CastService implements ICastService {
     return _StreamProbe(url, fallbackType);
   }
 
-  /// Schedule an auto-retry after a stream error.
-  /// Guards against duplicate callbacks from the native Cast SDK,
-  /// which fires idleReason:ERROR twice in rapid succession.
-  void _scheduleRetry() {
-    // Already have a retry scheduled — ignore duplicate callback
-    if (_retryTimer?.isActive ?? false) return;
+  /// The TV reported a playback error.
+  void _onPlaybackError() {
+    final media = _media;
+    // Once a stream has played, errors are gaps in the buffer that it gets over
+    // by itself. Loading again would reset the player and freeze the picture.
+    // If it does not recover, [_watchIdle] notices.
+    if (media == null || _hasPlayed || !_sessionState.isConnected) return;
 
-    if (_retryCount >= _maxRetries) {
-      AppLogger.error(
-        'Cast: Stream error — max retries ($_maxRetries) reached, giving up',
-      );
-      _lastMedia = null;
-      _retryCount = 0;
+    // The Cast SDK reports every error twice in rapid succession.
+    final now = DateTime.now();
+    final last = _lastErrorAt;
+    _lastErrorAt = now;
+    if (last != null && now.difference(last) < const Duration(seconds: 1)) {
       return;
     }
 
-    _retryCount++;
-    // First retry is instant — Chromecast often needs a re-load after initial
-    // buffering. Subsequent retries use backoff.
-    final delay = _retryCount == 1
-        ? Duration.zero
-        : Duration(seconds: 2 * _retryCount); // 4s, 6s backoff
-    AppLogger.info(
-      'Cast: Stream error — retrying in ${delay.inSeconds}s '
-      '(attempt $_retryCount/$_maxRetries)',
-    );
+    if (_hasRetried) {
+      _fail(CastFailure.notPlaying);
+      return;
+    }
+    // Chromecasts often need a second load after the initial buffering.
+    _hasRetried = true;
+    AppLogger.info('Cast: Stream error — loading "${media.title}" again');
+    _load(media, _castId);
+  }
 
-    _retryTimer = Timer(delay, () async {
-      final media = _lastMedia;
-      if (media == null || !_sessionState.isConnected) return;
-      AppLogger.info('Cast: Auto-retrying "${media.title}"...');
-      await castMedia(media);
-    });
+  /// Give up on a TV that stays idle although it was told to play.
+  void _watchIdle() {
+    if (_media == null || (_idleTimer?.isActive ?? false)) return;
+    _idleTimer = Timer(_idleTimeout, () => _fail(CastFailure.notPlaying));
   }
 
   @override
@@ -421,10 +476,22 @@ class CastService implements ICastService {
       return false;
     }
 
-    // Cancel any pending retry for previous media
-    _retryTimer?.cancel();
-    _hasEverPlayed = false; // Reset — must reach playing state before retries
+    _endCast();
+    _media = media;
+    _hasPlayed = false;
+    _hasRetried = false;
+    _lastErrorAt = null;
+    _sessionState = _sessionState.copyWith(
+      playbackState: CastPlaybackState.loading,
+      clearFailure: true,
+    );
+    _sessionController.add(_sessionState);
+    return _load(media, _castId);
+  }
 
+  /// Make [media] playable for the TV and tell it to play. Does nothing more
+  /// once [castId] is no longer the current cast.
+  Future<bool> _load(CastMediaInfo media, int castId) async {
     try {
       final probe = _detectStreamType(media.url, media.contentType);
       var castUrl = probe.url;
@@ -435,18 +502,16 @@ class CastService implements ICastService {
       if (contentType == 'video/mp2t') {
         AppLogger.info('Cast: TS stream detected — starting HLS proxy');
         final hlsUrl = await HlsProxyService.instance.start(castUrl);
-        if (hlsUrl != null) {
-          castUrl = hlsUrl;
-          contentType = 'application/x-mpegurl';
-          AppLogger.info('Cast: Using local HLS proxy: $castUrl');
-        } else {
-          AppLogger.error('Cast: HLS proxy failed to start, trying raw URL');
+        if (castId != _castId) return false;
+        if (hlsUrl == null) {
+          await _fail(CastFailure.channelUnavailable);
+          return false;
         }
+        castUrl = hlsUrl;
+        contentType = 'application/x-mpegurl';
       } else {
-        // Not using the proxy — make sure it's stopped
-        if (HlsProxyService.instance.isRunning) {
-          await HlsProxyService.instance.stop();
-        }
+        await HlsProxyService.instance.stop();
+        if (castId != _castId) return false;
       }
 
       AppLogger.info('Cast: Loading media:');
@@ -475,10 +540,8 @@ class CastService implements ICastService {
         mediaInfo,
         autoPlay: true,
       );
-
-      // Store for auto-retry only after successful load request
-      _lastMedia = media;
-      _retryCount = 0;
+      if (castId != _castId) return false;
+      _watchIdle();
 
       // Refresh the foreground-service notification with the channel title
       unawaited(CastForegroundService.start(
@@ -489,9 +552,10 @@ class CastService implements ICastService {
       AppLogger.info('Cast: Media load request sent successfully');
       return true;
     } catch (e, stackTrace) {
+      if (castId != _castId) return false;
       AppLogger.error('Cast: Load media failed - $e');
       AppLogger.error('Cast: Stack trace - $stackTrace');
-      _lastMedia = null;
+      await _fail(CastFailure.notPlaying);
       return false;
     }
   }
@@ -558,10 +622,8 @@ class CastService implements ICastService {
 
   @override
   void dispose() {
-    _retryTimer?.cancel();
-    _lastMedia = null;
-    _retryCount = 0;
-    _hasEverPlayed = false;
+    _endCast();
+    _lostSessionTimer?.cancel();
     CastForegroundService.stop();
     HlsProxyService.instance.stop();
     _discoveryDebounce?.cancel();

@@ -8,6 +8,7 @@ import 'core/themes/app_theme.dart';
 import 'core/themes/motion.dart';
 import 'core/utils/logger.dart';
 import 'l10n/app_localizations.dart';
+import 'presentation/providers/cast_provider.dart';
 import 'presentation/providers/channel_provider.dart';
 import 'presentation/providers/theme_provider.dart';
 import 'presentation/providers/epg_provider.dart';
@@ -241,6 +242,17 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
   Future<void> _exitAfterPlayerShutdown() async {
     if (_exiting) return;
     _exiting = true;
+    try {
+      // The TV is fed from this app, and stays connected without it.
+      if (ref.read(castControllerProvider).isConnected) {
+        await ref
+            .read(castControllerProvider.notifier)
+            .disconnect()
+            .timeout(const Duration(seconds: 4));
+      }
+    } catch (e) {
+      AppLogger.warning('Ending the cast on exit failed: $e');
+    }
     try {
       await ref
           .read(playerControllerProvider.notifier)

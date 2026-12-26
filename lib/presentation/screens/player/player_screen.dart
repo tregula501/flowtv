@@ -6,9 +6,9 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../../core/themes/motion.dart';
 import '../../../l10n/app_localizations.dart';
-import '../../../domain/services/cast_types.dart';
 import '../../providers/cast_provider.dart';
 import '../../providers/channel_provider.dart';
+import '../../providers/watch_controller.dart';
 import '../../providers/player_provider.dart';
 import '../../widgets/cast_device_sheet.dart';
 import '../../widgets/cast_overlay.dart';
@@ -165,28 +165,14 @@ class PlayerScreen extends ConsumerWidget {
             child: Consumer(
               builder: (context, ref, _) {
                 final castState = ref.watch(castControllerProvider);
-                final isCasting = castState.isConnected &&
-                    castState.playbackState != CastPlaybackState.idle;
-
-                if (isCasting) {
+                if (castState.isCasting) {
                   return CastOverlay(
                     deviceName: castState.connectedDevice?.name ?? '',
                     playbackState: castState.playbackState,
-                    onStop: () async {
-                      await ref
-                          .read(castControllerProvider.notifier)
-                          .disconnect();
-                      // Resume local playback where the cast left off. Brief
-                      // delay lets the IPTV server release the proxy's
-                      // connection slot before we reopen the stream locally.
-                      final channel = ref.read(currentChannelProvider);
-                      if (channel != null) {
-                        await Future.delayed(const Duration(seconds: 2));
-                        await ref
-                            .read(playerControllerProvider.notifier)
-                            .playChannel(channel);
-                      }
-                    },
+                    failure: castState.failure,
+                    onRetry: () =>
+                        ref.read(watchControllerProvider).watch(currentChannel),
+                    onStop: () => ref.read(watchControllerProvider).bringBack(),
                   );
                 }
 

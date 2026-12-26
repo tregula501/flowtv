@@ -10,18 +10,25 @@ import '../../l10n/app_localizations.dart';
 class CastOverlay extends StatelessWidget {
   final String deviceName;
   final CastPlaybackState playbackState;
+
+  /// Set when the cast failed. The overlay then offers to try again.
+  final CastFailure? failure;
+  final VoidCallback onRetry;
   final VoidCallback onStop;
 
   const CastOverlay({
     super.key,
     required this.deviceName,
     required this.playbackState,
+    this.failure,
+    required this.onRetry,
     required this.onStop,
   });
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    final failure = this.failure;
 
     return Container(
       color: Colors.black,
@@ -45,14 +52,28 @@ class CastOverlay extends StatelessWidget {
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 8),
-            Text(
-              _playbackLabel(l10n, playbackState),
-              style: const TextStyle(
-                color: Colors.white70,
-                fontSize: 14,
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Text(
+                failure != null
+                    ? _failureLabel(l10n, failure)
+                    : _playbackLabel(l10n, playbackState),
+                style: TextStyle(
+                  color: failure != null ? Colors.orange : Colors.white70,
+                  fontSize: 14,
+                ),
+                textAlign: TextAlign.center,
               ),
             ),
             const SizedBox(height: 24),
+            if (failure != null) ...[
+              ElevatedButton.icon(
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh),
+                label: Text(l10n.retry),
+              ),
+              const SizedBox(height: 12),
+            ],
             ElevatedButton.icon(
               onPressed: onStop,
               icon: const Icon(Icons.stop),
@@ -68,6 +89,15 @@ class CastOverlay extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  String _failureLabel(AppLocalizations l10n, CastFailure failure) {
+    switch (failure) {
+      case CastFailure.channelUnavailable:
+        return l10n.castChannelUnavailable;
+      case CastFailure.notPlaying:
+        return l10n.castNotPlaying;
+    }
   }
 
   String _playbackLabel(AppLocalizations l10n, CastPlaybackState state) {

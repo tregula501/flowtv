@@ -250,6 +250,8 @@
   "castLoading": "Loading...",
   "castPaused": "Paused",
   "castStopped": "Stopped",
+  "castChannelUnavailable": "This channel is not sending anything right now.",
+  "castNotPlaying": "The TV did not play this channel.",
   "castConnectedTo": "Connected to {device}",
   "@castConnectedTo": {
     "placeholders": {

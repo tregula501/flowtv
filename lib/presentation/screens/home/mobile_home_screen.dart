@@ -11,6 +11,7 @@ import '../../../data/datasources/local/drift/app_database.dart'
     show Channel, Playlist;
 import '../../providers/playlist_provider.dart';
 import '../../providers/channel_provider.dart';
+import '../../providers/watch_controller.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/cast_provider.dart';
 import '../../../domain/services/cast_types.dart';
@@ -475,9 +476,7 @@ class _MobileChannelList extends ConsumerWidget {
   }
 
   void _playChannel(BuildContext context, WidgetRef ref, Channel channel) {
-    ref.read(currentChannelProvider.notifier).select(channel);
-    ref.read(playerControllerProvider.notifier).playChannel(channel);
-    ref.read(channelManagerProvider).markAsWatched(channel.id);
+    ref.read(watchControllerProvider).watch(channel);
   }
 }
 
@@ -557,11 +556,11 @@ class _MobileChannelTile extends ConsumerWidget {
                 title: Text(l10n.castToDeviceAction),
                 onTap: () {
                   Navigator.pop(context);
-                  // Start playing the channel first, then show cast sheet
-                  ref.read(currentChannelProvider.notifier).select(channel);
-                  ref.read(playerControllerProvider.notifier).playChannel(channel);
-                  ref.read(channelManagerProvider).markAsWatched(channel.id);
-                  showCastSheet(context, ref, channel);
+                  ref.read(watchControllerProvider).watch(channel);
+                  // Already on the TV if one is connected.
+                  if (!castState.isConnected) {
+                    showCastSheet(context, ref, channel);
+                  }
                 },
               ),
             // Channel info
@@ -709,9 +708,7 @@ class _MobilePlayerScreenState extends ConsumerState<_MobilePlayerScreen> {
     final nextChannel = channels[nextIndex];
 
     // Play the new channel
-    ref.read(currentChannelProvider.notifier).select(nextChannel);
-    ref.read(playerControllerProvider.notifier).playChannel(nextChannel);
-    ref.read(channelManagerProvider).markAsWatched(nextChannel.id);
+    ref.read(watchControllerProvider).watch(nextChannel);
 
     // Show the overlay
     _showSwitchOverlay(nextChannel);
@@ -954,12 +951,12 @@ class _MobilePlayerScreenState extends ConsumerState<_MobilePlayerScreen> {
             Positioned.fill(
               child: Consumer(
                 builder: (context, ref, _) {
-                  final isConnected = ref.watch(
-                      castControllerProvider.select((s) => s.isConnected),);
+                  final isCasting = ref.watch(
+                      castControllerProvider.select((s) => s.isCasting),);
                   final playbackState = ref.watch(
                       castControllerProvider.select((s) => s.playbackState),);
-                  final isCasting = isConnected &&
-                      playbackState != CastPlaybackState.idle;
+                  final failure = ref.watch(
+                      castControllerProvider.select((s) => s.failure),);
 
                   final deviceName = ref.watch(castControllerProvider
                       .select((s) => s.connectedDevice?.name),);
@@ -969,18 +966,10 @@ class _MobilePlayerScreenState extends ConsumerState<_MobilePlayerScreen> {
                     key: const ValueKey('cast'),
                     deviceName: deviceName ?? '',
                     playbackState: playbackState,
-                    onStop: () async {
-                      await ref
-                          .read(castControllerProvider.notifier)
-                          .disconnect();
-                      // Resume local playback where the cast left off. Brief
-                      // delay lets the IPTV server release the proxy's
-                      // connection slot before we reopen the stream locally.
-                      await Future.delayed(const Duration(seconds: 2));
-                      await ref
-                          .read(playerControllerProvider.notifier)
-                          .playChannel(channel);
-                    },
+                    failure: failure,
+                    onRetry: () =>
+                        ref.read(watchControllerProvider).watch(channel),
+                    onStop: () => ref.read(watchControllerProvider).bringBack(),
                   );
 
                   // IgnorePointer when not casting — this layer sits above
