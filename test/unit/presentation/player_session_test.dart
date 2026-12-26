@@ -1,4 +1,5 @@
 import 'package:fake_async/fake_async.dart';
+import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,12 +17,14 @@ void main() {
   void run(
     void Function(FakeAsync async, PlayerControllerNotifier controller,
             FakePlayer player, PlayerState Function() state)
-        body,
-  ) {
+        body, {
+    void Function(ProviderContainer container)? prepare,
+  }) {
     fakeAsync((async) {
       final players = FakePlayers();
       final container = ProviderContainer(overrides: [players.override]);
       container.listen(playerControllerProvider, (_, _) {});
+      prepare?.call(container);
       final controller = container.read(playerControllerProvider.notifier);
       final player = players.created.single
         ..alive.addAll([a.streamUrl, b.streamUrl]);
@@ -209,6 +212,138 @@ void main() {
       expect(state().isReconnecting, isFalse);
       expect(state().error, isNull);
     });
+  });
+
+  test('gives up for good when the provider cannot be reached', () {
+    run((async, controller, player, state) {
+      // What mpv reports for every attempt when the network is down.
+      player.onDeadOpen = (_) {
+        player.emitError('tcp: Failed to resolve hostname example.test');
+        player.emitError('Failed to open x.');
+      };
+      player.alive.clear();
+      controller.playChannel(a);
+      async.elapse(const Duration(minutes: 2));
+      expect(player.opened, hasLength(4), reason: 'one open, three retries');
+      expect(state().error, contains('Connection lost'));
+    });
+  });
+
+  test('a late error does not wipe the message about a silent channel', () {
+    run((async, controller, player, state) {
+      player.alive.clear();
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 4));
+      player.emitError('tcp: Connection reset');
+      async.elapse(const Duration(minutes: 1));
+      expect(player.opened, hasLength(1));
+      expect(state().error, contains('not sending any data'));
+    });
+  });
+
+  test('a large buffer gets the time it needs to fill after a drop', () {
+    run((async, controller, player, state) {
+      controller.setBufferSize(BufferSize.large);
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      player.startDelay = const Duration(seconds: 14);
+      player.drop();
+      async.elapse(const Duration(seconds: 30));
+      expect(player.opened, ['1', '1']);
+      expect(player.isAudible, isTrue);
+      expect(state().isReconnecting, isFalse);
+    });
+  });
+
+  test('a stream that comes good between two attempts is kept', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      // The first attempt lasts 13s with the default buffer, and the second
+      // one starts at least 1.5s after it.
+      player.startDelay = const Duration(milliseconds: 13200);
+      player.drop();
+      async.elapse(const Duration(seconds: 40));
+      expect(player.opened, ['1', '1']);
+      expect(player.isAudible, isTrue);
+    });
+  });
+
+  test('a track without a decoder does not stop the other one', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 1));
+      player.emitError("Failed to initialize a decoder for codec 'x'.");
+      async.elapse(const Duration(seconds: 20));
+      expect(player.opened, ['1']);
+      expect(player.isAudible, isTrue);
+    });
+  });
+
+  test('an error while paused does not start playback', () {
+    for (final error in ['tcp: timed out', 'Failed to open x.']) {
+      run((async, controller, player, state) {
+        controller.playChannel(a);
+        async.elapse(const Duration(seconds: 6));
+        controller.pause();
+        async.elapse(const Duration(seconds: 1));
+        player.emitError(error);
+        async.elapse(const Duration(minutes: 1));
+        expect(player.opened, ['1'], reason: error);
+        expect(player.isAudible, isFalse, reason: error);
+
+        controller.playPause();
+        async.elapse(const Duration(seconds: 6));
+        expect(player.isAudible, isTrue, reason: error);
+      });
+    }
+  });
+
+  test('a film that has ended stays ended until play is pressed', () {
+    final film = testChannel(3, isVod: true);
+    run((async, controller, player, state) {
+      player.alive.add(film.streamUrl);
+      controller.playChannel(film);
+      player.emitDuration(const Duration(seconds: 20));
+      async.elapse(const Duration(seconds: 20));
+      player.drop();
+      async.elapse(const Duration(minutes: 5));
+      expect(player.opened, ['3']);
+      expect(state().isActive, isFalse);
+
+      controller.playPause();
+      async.elapse(const Duration(seconds: 6));
+      expect(player.opened, ['3', '3']);
+      expect(player.isAudible, isTrue);
+    });
+  });
+
+  test('a film that breaks off in the middle is reconnected', () {
+    final film = testChannel(3, isVod: true);
+    run((async, controller, player, state) {
+      player.alive.add(film.streamUrl);
+      controller.playChannel(film);
+      player.emitDuration(const Duration(hours: 2));
+      async.elapse(const Duration(seconds: 20));
+      player.drop();
+      async.elapse(const Duration(seconds: 10));
+      expect(player.opened, ['3', '3']);
+    });
+  });
+
+  test('play opens the selected channel when nothing is loaded', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      controller.stop();
+      async.elapse(const Duration(seconds: 1));
+      controller.playPause();
+      async.elapse(const Duration(seconds: 6));
+      expect(player.opened, ['1', '1']);
+      expect(player.isAudible, isTrue);
+    },
+        prepare: (container) =>
+            container.read(currentChannelProvider.notifier).select(a));
   });
 
   test('a channel that fails to open is retried', () {

@@ -8,7 +8,8 @@ import '../../data/datasources/local/drift/app_database.dart' show Channel;
 import '../../core/utils/logger.dart';
 import '../../core/utils/mpv_buffer_config.dart';
 import '../../core/models/buffer_size.dart';
-import 'player_provider.dart' show playerFactoryProvider;
+import 'channel_provider.dart';
+import 'player_provider.dart' show playerControllerProvider, playerFactoryProvider;
 
 /// Maximum number of views in multi-view mode
 const int maxMultiViewChannels = 4;
@@ -236,10 +237,53 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
     state = state.copyWith(slots: newSlots);
   }
 
-  /// Enable multi-view mode
-  void enableMultiView() {
+  /// What was playing on the home screen when multi-view was opened. Kept here
+  /// and not in the screen, so that it survives leaving and coming straight
+  /// back.
+  ({Channel channel, bool wasPlaying})? _interrupted;
+
+  /// Open multi-view.
+  ///
+  /// The main player has to go: it would keep sounding underneath, with no
+  /// control to silence it, and hold one of the provider's connections.
+  void enter() {
     state = state.copyWith(isEnabled: true);
     AppLogger.info('Multi-view enabled');
+
+    final mainPlayer = ref.read(playerControllerProvider.notifier);
+    final channel = mainPlayer.currentChannel;
+    if (channel != null) {
+      resumeOnLeave(channel, wasPlaying: mainPlayer.isPlaybackWanted);
+      mainPlayer.stop();
+    }
+  }
+
+  /// Have [channel] take over the main player again once multi-view is closed.
+  void resumeOnLeave(Channel channel, {bool wasPlaying = true}) =>
+      _interrupted = (channel: channel, wasPlaying: wasPlaying);
+
+  /// Close multi-view and give the main player back what it was playing.
+  Future<void> leave() async {
+    // Wait for the connections to close before opening another one.
+    await disableMultiView();
+    if (state.isEnabled) return; // opened again in the meantime
+
+    final interrupted = _interrupted;
+    _interrupted = null;
+    if (interrupted == null) return;
+
+    // The player may have been closed, or used for something else, by now.
+    final mainPlayer = ref.read(playerControllerProvider.notifier);
+    final selected = ref.read(currentChannelProvider);
+    if (selected?.id != interrupted.channel.id ||
+        mainPlayer.currentChannel != null) {
+      return;
+    }
+    if (interrupted.wasPlaying) {
+      await mainPlayer.playChannel(interrupted.channel);
+    } else {
+      mainPlayer.holdChannel(interrupted.channel);
+    }
   }
 
   /// Disable multi-view mode and dispose all active players

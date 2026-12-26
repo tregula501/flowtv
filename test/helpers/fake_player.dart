@@ -9,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
-Channel testChannel(int id, {String? name}) => Channel(
+Channel testChannel(int id, {String? name, bool isVod = false}) => Channel(
       id: id,
       playlistId: 1,
       name: name ?? 'Channel $id',
@@ -17,7 +17,7 @@ Channel testChannel(int id, {String? name}) => Channel(
       isFavorite: false,
       isLocked: false,
       sortOrder: 0,
-      isVod: false,
+      isVod: isVod,
     );
 
 /// Stands in for a native media_kit player and behaves like it where it
@@ -34,6 +34,12 @@ class FakePlayer extends Fake implements Player {
   /// Fired when a URL that is not [alive] is opened.
   void Function(String url)? onDeadOpen;
 
+  /// How long an [alive] channel takes to show something.
+  Duration startDelay = const Duration(milliseconds: 500);
+
+  /// How long tearing the player down takes.
+  Duration disposeDelay = Duration.zero;
+
   bool disposed = false;
   double volume = 100;
   String? current;
@@ -45,6 +51,7 @@ class FakePlayer extends Fake implements Player {
   final _playingEvents = StreamController<bool>.broadcast(sync: true);
   final _completedEvents = StreamController<bool>.broadcast(sync: true);
   final _positionEvents = StreamController<Duration>.broadcast(sync: true);
+  final _durationEvents = StreamController<Duration>.broadcast(sync: true);
   final _bufferingEvents = StreamController<bool>.broadcast(sync: true);
   final _errorEvents = StreamController<String>.broadcast(sync: true);
 
@@ -55,6 +62,8 @@ class FakePlayer extends Fake implements Player {
       calls.where((c) => c.startsWith('open ')).map((c) => c.split('/').last).toList();
 
   void emitError(String error) => _errorEvents.add(error);
+
+  void emitDuration(Duration duration) => _durationEvents.add(duration);
 
   /// The connection drops: mpv reaches the end of the stream.
   void drop() {
@@ -104,7 +113,7 @@ class FakePlayer extends Fake implements Player {
         _playingEvents.stream,
         _completedEvents.stream,
         _positionEvents.stream,
-        const Stream.empty(),
+        _durationEvents.stream,
         const Stream.empty(),
         const Stream.empty(),
         const Stream.empty(),
@@ -136,7 +145,7 @@ class FakePlayer extends Fake implements Player {
     current = url;
     _setPlaying(play);
     _bufferingEvents.add(true);
-    Timer(const Duration(milliseconds: 500), () {
+    Timer(startDelay, () {
       if (current != url || disposed) return;
       if (alive.contains(url)) {
         _startTicking();
@@ -166,7 +175,8 @@ class FakePlayer extends Fake implements Player {
   Future<void> play() async {
     _checkAlive();
     calls.add('play');
-    if (current != null) _setPlaying(true);
+    // Like the real one: even when nothing is loaded.
+    _setPlaying(true);
   }
 
   @override
@@ -186,6 +196,7 @@ class FakePlayer extends Fake implements Player {
   @override
   Future<void> dispose() async {
     calls.add('dispose');
+    if (disposeDelay > Duration.zero) await Future<void>.delayed(disposeDelay);
     _stopTicking();
     _playing = false;
     disposed = true;
@@ -213,9 +224,12 @@ class FakeVideoController extends Fake implements VideoController {
 class FakePlayers {
   final List<FakePlayer> created = [];
   final Set<String> alive = {};
+  Duration disposeDelay = Duration.zero;
 
   late final override = playerFactoryProvider.overrideWithValue((_) {
-    final player = FakePlayer()..alive.addAll(alive);
+    final player = FakePlayer()
+      ..alive.addAll(alive)
+      ..disposeDelay = disposeDelay;
     created.add(player);
     return (player, FakeVideoController(player));
   });

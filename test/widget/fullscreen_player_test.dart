@@ -70,6 +70,37 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   });
 
+  testWidgets('pressing a control twice quickly presses it twice',
+      (tester) async {
+    final controller = await pumpFullscreen(tester);
+    final mute = find.byIcon(Icons.volume_up);
+    final player = controller.player as FakePlayer;
+    await tester.tap(mute);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byIcon(Icons.volume_off));
+    await tester.pump(const Duration(seconds: 1));
+    expect(player.calls, ['volume 0', 'volume 100']);
+  });
+
+  testWidgets('controls stay up while one of them is being dragged',
+      (tester) async {
+    final controller = await pumpFullscreen(tester);
+    controller.playChannel(channel);
+    await tester.pump(const Duration(seconds: 1));
+    final drag = await tester.startGesture(tester.getCenter(find.byType(Slider)));
+    for (var i = 0; i < 50; i++) {
+      await drag.moveBy(Offset(i.isEven ? 2 : -2, 0));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(controlsShown(tester), isTrue);
+    await drag.up();
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(controlsShown(tester), isFalse);
+    controller.stop();
+    await tester.pump(const Duration(seconds: 5));
+  });
+
   testWidgets('controls stay up while paused', (tester) async {
     final controller = await pumpFullscreen(tester);
     controller.playChannel(channel);

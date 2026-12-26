@@ -11,9 +11,6 @@ import '../player_provider.dart' show PlayerState;
 class RetryController {
   static const int maxRetries = 3;
 
-  /// How long a reopened stream may take to start. Healthy streams need 2-4s.
-  static const attemptTimeout = Duration(seconds: 8);
-
   /// How long a reconnected stream has to survive before its earlier attempts
   /// are forgotten. Without this, a stream that dies a few seconds after every
   /// reopen would reconnect forever.
@@ -41,6 +38,10 @@ class RetryController {
 
   /// Whether the reopened stream is really playing.
   bool Function()? hasPlaybackStarted;
+
+  /// How long a reopened stream may take to start. Depends on the buffer, which
+  /// mpv fills before it shows anything.
+  Duration Function() attemptTimeout = () => const Duration(seconds: 8);
 
   /// Whether a retry is scheduled or running.
   bool get isActive => isRetrying || _retryTimer != null;
@@ -100,6 +101,11 @@ class RetryController {
 
     _retryTimer = Timer(Duration(milliseconds: delayMs), () {
       _retryTimer = null;
+      // The last attempt may have come good just after its time was up.
+      if (retryAttempt > 1 && (hasPlaybackStarted?.call() ?? false)) {
+        _succeed(updateState);
+        return;
+      }
       attemptReconnect(
         player: player,
         channel: channel,
@@ -138,22 +144,15 @@ class RetryController {
       if (!abandoned()) _attemptError ??= e.toString();
     }));
 
+    final timeout = attemptTimeout();
     for (var waited = Duration.zero;
-        waited < attemptTimeout;
+        waited < timeout;
         waited += _pollInterval) {
       await Future.delayed(_pollInterval);
       if (abandoned()) return;
 
       if (hasPlaybackStarted?.call() ?? false) {
-        AppLogger.info('Reconnect successful!');
-        isRetrying = false;
-        _stableTimer?.cancel();
-        _stableTimer = Timer(stableAfter, () => retryAttempt = 0);
-        updateState((s) => s.copyWith(
-              isReconnecting: false,
-              retryAttempt: 0,
-              clearError: true,
-            ));
+        _succeed(updateState);
         return;
       }
       if (_attemptError != null) break;
@@ -168,6 +167,19 @@ class RetryController {
       channel: channel,
       updateState: updateState,
     );
+  }
+
+  void _succeed(
+      void Function(PlayerState Function(PlayerState)) updateState) {
+    AppLogger.info('Reconnect successful!');
+    isRetrying = false;
+    _stableTimer?.cancel();
+    _stableTimer = Timer(stableAfter, () => retryAttempt = 0);
+    updateState((s) => s.copyWith(
+          isReconnecting: false,
+          retryAttempt: 0,
+          clearError: true,
+        ));
   }
 
   Future<void> _stop(Player? player) async {

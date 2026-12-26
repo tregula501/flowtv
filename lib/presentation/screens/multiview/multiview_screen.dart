@@ -9,7 +9,6 @@ import '../../../data/datasources/local/drift/app_database.dart' show Channel;
 import '../../../l10n/app_localizations.dart';
 import '../../providers/multiview_provider.dart';
 import '../../providers/channel_provider.dart';
-import '../../providers/player_provider.dart';
 import '../../widgets/common/entrance.dart';
 import '../../widgets/common/skeleton.dart';
 
@@ -23,36 +22,13 @@ class MultiViewScreen extends ConsumerStatefulWidget {
 class _MultiViewScreenState extends ConsumerState<MultiViewScreen> {
   final _focusNode = FocusNode();
 
-  /// The channel that was playing on the home screen, resumed on the way out.
-  Channel? _interruptedChannel;
-
   @override
   void initState() {
     super.initState();
     // Enable multi-view when screen opens
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      ref.read(multiViewControllerProvider.notifier).enableMultiView();
-
-      // The main player would keep sounding underneath, with no control here
-      // to silence it, and hold one of the provider's connections.
-      final mainPlayer = ref.read(playerControllerProvider.notifier);
-      _interruptedChannel = mainPlayer.currentChannel;
-      if (_interruptedChannel != null) mainPlayer.stop();
+      if (mounted) ref.read(multiViewControllerProvider.notifier).enter();
     });
-  }
-
-  /// Runs for every way out: the arrow, ESC and system back.
-  Future<void> _onLeave() async {
-    final multiView = ref.read(multiViewControllerProvider.notifier);
-    final mainPlayer = ref.read(playerControllerProvider.notifier);
-    final interrupted = _interruptedChannel;
-
-    // Wait for the connections to close before opening another one.
-    await multiView.disableMultiView();
-    if (interrupted != null && mainPlayer.currentChannel == null) {
-      await mainPlayer.playChannel(interrupted);
-    }
   }
 
   @override
@@ -89,8 +65,9 @@ class _MultiViewScreenState extends ConsumerState<MultiViewScreen> {
     final multiViewState = ref.watch(multiViewControllerProvider);
 
     return PopScope(
+      // Runs for every way out: the arrow, ESC and system back.
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) _onLeave();
+        if (didPop) ref.read(multiViewControllerProvider.notifier).leave();
       },
       child: KeyboardListener(
       focusNode: _focusNode,
@@ -305,6 +282,9 @@ class _MultiViewTileState extends State<_MultiViewTile> {
               Video(
                 controller: widget.slot.videoController!,
                 controls: NoVideoControls,
+                // It pauses by itself when the app goes to the background, and
+                // there is no play button here.
+                resumeUponEnteringForegroundMode: true,
               )
             else
               _buildEmptySlot(),
