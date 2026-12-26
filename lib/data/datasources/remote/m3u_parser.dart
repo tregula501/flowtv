@@ -121,6 +121,7 @@ class M3uParser {
 
   /// Synchronous parsing logic (runs in isolate)
   static M3uParseResult _parseContentSync(String content) {
+    AppLogger.init(); // nothing is shared with the main isolate
     final lines = content.split('\n').map((l) => l.trim()).toList();
 
     if (lines.isEmpty || !lines[0].startsWith('#EXTM3U')) {
@@ -167,11 +168,9 @@ class M3uParser {
       } else if (line.isNotEmpty && currentName != null) {
         // This is a stream URL — validate scheme to prevent SSRF
         if (!_isAllowedStreamUrl(line)) {
-          // Log runs inside isolate; print directly since AppLogger
-          // depends on Flutter bindings not available in isolates.
-          // ignore: avoid_print
-          print('[WARNING] Skipping channel "$currentName": '
-              'blocked URL scheme in "$line"');
+          // Not the address: it holds the login.
+          AppLogger.warning('Skipping channel "$currentName": '
+              'its address is not one that can be played');
           currentName = null;
           currentLogo = null;
           currentEpgId = null;
@@ -203,8 +202,7 @@ class M3uParser {
 
         // Enforce channel count limit
         if (channels.length >= AppConstants.maxM3uChannelCount) {
-          // ignore: avoid_print
-          print('[WARNING] M3U channel limit reached '
+          AppLogger.warning('M3U channel limit reached '
               '(${AppConstants.maxM3uChannelCount}). '
               'Remaining entries will be skipped.');
           break;
