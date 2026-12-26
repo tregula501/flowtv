@@ -51,6 +51,9 @@ dependencies:
   # Secure credential storage
   flutter_secure_storage: ^10.0.0
 
+  # App version shown on the About page
+  package_info_plus: ^9.0.0
+
   # Screen wake lock during playback
   wakelock_plus: ^1.4.0
 
