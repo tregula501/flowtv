@@ -1,4 +1,5 @@
 import 'package:fake_async/fake_async.dart';
+import 'package:flowtv/presentation/providers/cast_provider.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +7,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' show Media;
 
 import '../../helpers/fake_player.dart';
+
+/// Notes how many streams had been opened when it was asked to let go of the TV.
+class _FakeCast extends CastControllerNotifier {
+  static late FakePlayers players;
+  static final openedBefore = <int>[];
+
+  @override
+  CastState build() => const CastState();
+
+  @override
+  Future<void> releaseStream() async =>
+      openedBefore.add(players.created.first.opened.length);
+}
 
 /// Drives the real player controller against a fake native player.
 void main() {
@@ -22,8 +36,12 @@ void main() {
     void Function(ProviderContainer container)? prepare,
   }) {
     fakeAsync((async) {
-      final players = FakePlayers();
-      final container = ProviderContainer(overrides: [players.override]);
+      final players = _FakeCast.players = FakePlayers();
+      _FakeCast.openedBefore.clear();
+      final container = ProviderContainer(overrides: [
+        players.override,
+        castControllerProvider.overrideWith(_FakeCast.new),
+      ]);
       container.listen(playerControllerProvider, (_, _) {});
       prepare?.call(container);
       final controller = container.read(playerControllerProvider.notifier);
@@ -365,6 +383,26 @@ void main() {
       expect(player.opened, ['3', '3']);
       expect(player.isAudible, isTrue);
     });
+  });
+
+  test('lets go of a lost TV before opening anything here', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      expect(_FakeCast.openedBefore, [0]);
+
+      controller.refreshChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      expect(_FakeCast.openedBefore, [0, 1]);
+
+      controller.stop();
+      async.elapse(const Duration(seconds: 1));
+      controller.playPause();
+      async.elapse(const Duration(seconds: 6));
+      expect(_FakeCast.openedBefore, [0, 1, 2]);
+    },
+        prepare: (container) =>
+            container.read(currentChannelProvider.notifier).select(a));
   });
 
   test('a film that breaks off in the middle is reconnected', () {

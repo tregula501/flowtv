@@ -270,27 +270,48 @@ void main() {
     });
   });
 
+  final newTv = CastDeviceInfo(
+    id: 'new',
+    name: 'new',
+    nativeDevice: GoogleCastIosDevice(
+      deviceID: 'new',
+      friendlyName: 'new',
+      modelName: null,
+      statusText: null,
+      deviceVersion: '',
+      isOnLocalNetwork: true,
+      category: '',
+      uniqueID: 'new',
+      index: 1,
+    ),
+  );
+
+  test('a TV that answers after the time is up counts as connected', () {
+    run(() {
+      final results = <bool>[];
+      service.connect(newTv).then(results.add);
+      async.elapse(const Duration(milliseconds: 15500));
+      tvConnected(id: 'new'); // between the two attempts
+      async.elapse(const Duration(seconds: 1));
+      expect(results, [true]);
+      expect(sent, ['startSessionWithDevice']);
+    });
+  });
+
+  test('a TV that never answers is given up', () {
+    run(() {
+      final results = <bool>[];
+      service.connect(newTv).then(results.add);
+      async.elapse(const Duration(seconds: 32));
+      expect(results, [false]);
+    });
+  });
+
   test('connecting waits for the TV that was asked for', () {
     run(() {
       tvConnected(id: 'old');
       final results = <bool>[];
-      service
-          .connect(CastDeviceInfo(
-            id: 'new',
-            name: 'new',
-            nativeDevice: GoogleCastIosDevice(
-              deviceID: 'new',
-              friendlyName: 'new',
-              modelName: null,
-              statusText: null,
-              deviceVersion: '',
-              isOnLocalNetwork: true,
-              category: '',
-              uniqueID: 'new',
-              index: 1,
-            ),
-          ))
-          .then(results.add);
+      service.connect(newTv).then(results.add);
       async.flushMicrotasks();
       expect(sent, ['startSessionWithDevice']);
       tvConnected(id: 'old');

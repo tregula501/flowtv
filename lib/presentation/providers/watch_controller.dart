@@ -1,5 +1,5 @@
 import 'package:clock/clock.dart';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/datasources/local/drift/app_database.dart' show Channel;
@@ -132,6 +132,10 @@ class WatchController {
     final multiView = _ref.read(multiViewControllerProvider.notifier);
     if (_ref.read(multiViewControllerProvider).isEnabled) {
       multiView.resumeOnLeave(channel);
+    } else if (WidgetsBinding.instance.lifecycleState ==
+        AppLifecycleState.paused) {
+      // The user has left the app while this was waiting.
+      _player.holdChannel(channel);
     } else {
       await _player.playChannel(channel);
     }

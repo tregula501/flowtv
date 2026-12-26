@@ -346,6 +346,11 @@ class CastService implements ICastService {
   }
 
   Future<bool> _tryConnect(CastDeviceInfo deviceInfo, int attempt) async {
+    // Not just any TV: the previous one reports until it is gone.
+    bool isConnected(CastSessionState state) =>
+        state.isConnected && state.connectedDevice?.id == deviceInfo.id;
+    if (isConnected(sessionState)) return true;
+
     try {
       final device = deviceInfo.nativeDevice as GoogleCastDevice?;
       if (device == null) {
@@ -375,12 +380,12 @@ class CastService implements ICastService {
       AppLogger.info('Cast: Session started, waiting for connection...');
 
       try {
-        await sessionStream
-            // Not just any TV: the previous one reports until it is gone.
-            .where((state) =>
-                state.isConnected && state.connectedDevice?.id == deviceInfo.id)
-            .first
-            .timeout(const Duration(seconds: 15));
+        // It may have connected by now, or late after the first attempt.
+        if (!isConnected(sessionState)) {
+          await sessionStream
+              .firstWhere(isConnected)
+              .timeout(const Duration(seconds: 15));
+        }
         AppLogger.info('Cast: Connected successfully');
         return true;
       } on TimeoutException {

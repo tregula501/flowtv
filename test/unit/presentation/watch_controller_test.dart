@@ -9,6 +9,7 @@ import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/multiview_provider.dart';
 import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/providers/watch_controller.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -43,10 +44,17 @@ class _FakePlayer extends PlayerControllerNotifier {
   bool get isPlaybackWanted => _channel != null;
 
   @override
-  Future<void> playChannel(Channel channel) async {
+  Future<void> playChannel(
+    Channel channel, {
+    Duration startAt = Duration.zero,
+  }) async {
     log.add('play ${channel.name}');
     _channel = channel;
   }
+
+  @override
+  void holdChannel(Channel channel, {Duration startAt = Duration.zero}) =>
+      log.add('hold ${channel.name}');
 
   @override
   Future<void> stop() async {
@@ -104,6 +112,7 @@ class _FakeChannels extends ChannelManager {
 }
 
 void main() {
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
   final a = _channel(1);
   final b = _channel(2);
 
@@ -315,9 +324,12 @@ void main() {
         async.elapse(const Duration(seconds: 1));
         final multiView =
             container.read(multiViewControllerProvider.notifier)..enter();
+        async.flushMicrotasks();
+        expect(log, ['cast C1', 'release'],
+            reason: 'a TV that is gone would use up a connection');
         watch.bringBack();
         async.elapse(const Duration(seconds: 10));
-        expect(log, ['cast C1', 'disconnect', 'release'],
+        expect(log, ['cast C1', 'release', 'disconnect', 'release'],
             reason: 'nothing may sound underneath');
 
         multiView.leave();
@@ -367,6 +379,46 @@ void main() {
       expect(log, ['cast C1', 'disconnect']);
       async.elapse(const Duration(milliseconds: 200));
       expect(log, ['cast C1', 'disconnect', 'release', 'play C1']);
+    });
+  });
+
+  test('nothing starts in the background after stopping the cast', () {
+    void goTo(List<AppLifecycleState> states) =>
+        states.forEach(binding.handleAppLifecycleStateChanged);
+    addTearDown(() => goTo([
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]));
+
+    run((async, watch, tv, container) {
+      tv.setConnected(true);
+      watch.watch(a);
+      async.flushMicrotasks();
+      watch.bringBack();
+      goTo([
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]);
+      async.elapse(const Duration(seconds: 10));
+      expect(log.last, 'hold C1');
+      expect(log, isNot(contains('play C1')));
+    });
+  });
+
+  test('a cast that fails to start does not show as loading for good', () {
+    run((async, watch, tv, container) {
+      watch.watch(a);
+      async.flushMicrotasks();
+      tv.setConnected(true);
+      watch.moveToTv(a);
+      async.elapse(const Duration(seconds: 1));
+      tv.setConnected(false);
+      watch.watch(b);
+      async.elapse(const Duration(seconds: 1));
+      expect(container.read(castControllerProvider).isPreparing, isFalse);
+      expect(log.last, 'play C2');
     });
   });
 

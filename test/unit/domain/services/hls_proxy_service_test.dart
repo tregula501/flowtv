@@ -331,7 +331,10 @@ void main() {
       await Future<void>.delayed(Duration(milliseconds: delay));
       final b = proxy.start(url('b'));
 
+      final replaced = Stopwatch()..start();
       expect(await a, isNull, reason: 'after $delay ms');
+      expect(replaced.elapsed, lessThan(const Duration(seconds: 1)),
+          reason: 'it must not hold its connection until it gives up by itself');
       final address = await b;
       expect(address, isNotNull, reason: 'after $delay ms');
 

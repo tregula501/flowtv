@@ -12,6 +12,7 @@ import 'presentation/providers/cast_provider.dart';
 import 'presentation/providers/channel_provider.dart';
 import 'presentation/providers/theme_provider.dart';
 import 'presentation/providers/epg_provider.dart';
+import 'presentation/providers/multiview_provider.dart';
 import 'presentation/providers/player_provider.dart';
 import 'presentation/providers/connectivity_provider.dart';
 import 'presentation/providers/playlist_provider.dart';
@@ -254,10 +255,11 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
       AppLogger.warning('Ending the cast on exit failed: $e');
     }
     try {
-      await ref
-          .read(playerControllerProvider.notifier)
-          .shutdownForExit()
-          .timeout(const Duration(seconds: 2));
+      await Future.wait([
+        ref.read(playerControllerProvider.notifier).shutdownForExit(),
+        // Multi-view may have been closed only a moment ago.
+        ref.read(multiViewControllerProvider.notifier).disposeAllPlayers(),
+      ]).timeout(const Duration(seconds: 2));
     } catch (e) {
       // Never block exit on cleanup.
       AppLogger.warning('Player shutdown on exit failed: $e');

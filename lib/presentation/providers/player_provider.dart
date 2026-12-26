@@ -16,6 +16,7 @@ import '../../core/utils/mpv_buffer_config.dart';
 import '../../core/models/buffer_size.dart';
 export '../../core/models/buffer_size.dart';
 
+import 'cast_provider.dart';
 import 'channel_provider.dart';
 import 'player/playback_progress.dart';
 import 'player/prebuffer_controller.dart';
@@ -721,6 +722,11 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
 
       // Apply buffer settings before playing (desktop only - uses MPV)
       await _applyBufferSettings();
+      if (session != _session) return;
+
+      // A TV that has gone away may still be served, and that takes one of the
+      // provider's connections.
+      await ref.read(castControllerProvider.notifier).releaseStream();
       if (session != _session) return;
 
       AppLogger.info('Opening media stream...');

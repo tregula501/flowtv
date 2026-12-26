@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flowtv/presentation/providers/multiview_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -85,6 +87,18 @@ void main() {
     expect(state().slots[0].error, isNull);
     player.drop();
     expect(state().slots[0].error, isNotNull);
+  });
+
+  test('leaving the app waits for players that are still closing', () async {
+    players.disposeDelay = const Duration(milliseconds: 50);
+    for (var i = 0; i < 3; i++) {
+      await controller.setChannelInSlot(i, testChannel(i));
+    }
+    unawaited(controller.disableMultiView());
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await controller.disposeAllPlayers();
+    expect(players.created, hasLength(3));
+    expect(players.created.every((p) => p.disposed), isTrue);
   });
 
   test('disposing the provider releases every player', () async {
