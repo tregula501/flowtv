@@ -307,6 +307,18 @@ void main() {
       expect(url, 'http://example.com/user/pass/12345.m3u8');
     });
 
+    test('a login with special characters does not break the address', () {
+      final client = XtreamApiClient(
+        serverUrl: 'http://example.com',
+        username: 'me@mail',
+        password: 'a/b?c#d e',
+      );
+      final uri = Uri.parse(client.getLiveStreamUrl(7));
+      expect(uri.host, 'example.com');
+      expect(uri.pathSegments, ['me@mail', 'a/b?c#d e', '7.m3u8']);
+      expect(uri.hasQuery || uri.hasFragment, isFalse);
+    });
+
     test('getLiveStreamUrl should support custom format', () {
       final url = client.getLiveStreamUrl(12345, format: 'ts');
       expect(url, 'http://example.com/user/pass/12345.ts');

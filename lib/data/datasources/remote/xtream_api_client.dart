@@ -380,15 +380,19 @@ class XtreamApiClient {
         .toList();
   }
 
+  String get _login =>
+      '${Uri.encodeComponent(username)}/${Uri.encodeComponent(password)}';
+
   /// Build stream URL for live TV.
   ///
   /// Note: Xtream Codes protocol requires credentials in the URL path.
   /// This is inherent to the API standard and cannot be avoided.
   /// The [AppLogger] redacts credentials from logged URLs automatically.
+  /// They are encoded: a `/`, `?` or `#` in a password would break the address.
   String getLiveStreamUrl(int streamId, {String format = 'm3u8'}) {
     var url = serverUrl;
     if (!url.endsWith('/')) url += '/';
-    return '$url$username/$password/$streamId.$format';
+    return '$url$_login/$streamId.$format';
   }
 
   /// Build stream URL for VOD.
@@ -396,7 +400,7 @@ class XtreamApiClient {
   String getVodStreamUrl(int streamId, {String format = 'm3u8'}) {
     var url = serverUrl;
     if (!url.endsWith('/')) url += '/';
-    return '${url}movie/$username/$password/$streamId.$format';
+    return '${url}movie/$_login/$streamId.$format';
   }
 
   /// Build stream URL for series episode.
@@ -404,6 +408,6 @@ class XtreamApiClient {
   String getSeriesStreamUrl(int streamId, {String format = 'm3u8'}) {
     var url = serverUrl;
     if (!url.endsWith('/')) url += '/';
-    return '${url}series/$username/$password/$streamId.$format';
+    return '${url}series/$_login/$streamId.$format';
   }
 }
