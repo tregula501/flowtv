@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../providers/app_info_provider.dart';
 import '../../providers/theme_provider.dart';
 import '../../providers/playlist_provider.dart';
 import '../../providers/epg_provider.dart';
@@ -62,7 +63,7 @@ class SettingsScreen extends ConsumerWidget {
               context,
               l10n.about,
               [
-                _buildAboutTile(context),
+                _buildAboutTile(context, ref),
               ],
             ),
           ],
@@ -431,18 +432,23 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
-  Widget _buildAboutTile(BuildContext context) {
+  Widget _buildAboutTile(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
+    final version = ref.watch(appVersionProvider).when(
+          data: (version) => version,
+          loading: () => '',
+          error: (_, _) => 'unknown',
+        );
 
     return ListTile(
       leading: const Icon(Icons.info_outline),
       title: const Text(AppConstants.appName),
-      subtitle: const Text('Version ${AppConstants.appVersion}'),
+      subtitle: Text('Version $version'),
       onTap: () {
         showAboutDialog(
           context: context,
           applicationName: AppConstants.appName,
-          applicationVersion: AppConstants.appVersion,
+          applicationVersion: version,
           applicationLegalese: l10n.gplLicense,
           children: [
             const SizedBox(height: 16),
