@@ -68,6 +68,36 @@ void main() {
     }
   });
 
+  test('entities are read correctly wherever the file is cut', () async {
+    // Reads are 64 KB. Shift the content byte by byte across a border.
+    for (var shift = 0; shift < 8; shift++) {
+      final text = '<tv>${' ' * (65536 - 175 + shift)}'
+          '${programme('a', '20300101100000', '20300101110000', 'Tom &amp; Jerry &#233; &lt;3')}'
+          '</tv>';
+      final result = await parser.parseFile(await write(utf8.encode(text)));
+      expect(result.programs.single.title, 'Tom & Jerry é <3');
+    }
+  });
+
+  test('reads titles in CDATA', () async {
+    final result = await parser.parseFile(await write(utf8.encode(
+        '<tv><programme channel="a" start="20300101100000 +0000" '
+        'stop="20300101110000 +0000"><title><![CDATA[Tom & Jerry]]></title>'
+        '</programme></tv>')));
+    expect(result.programs.single.title, 'Tom & Jerry');
+  });
+
+  test('gives up quickly on broken markup', () async {
+    final text = '<tv>${programme('a', '20300101100000', '20300101110000', 'x')}'
+        '<programme><title>Goals < 3</title></programme>'
+        '${programme('a', '20300101100000', '20300101110000', 'y') * 60000}</tv>';
+    final file = await write(utf8.encode(text));
+    final watch = Stopwatch()..start();
+    await expectLater(
+        parser.parseFile(file), throwsA(isA<EpgParseException>()));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+  });
+
   test('rejects a file that is not a guide', () async {
     expect(parser.parseFile(await write(utf8.encode('<html></html>'))),
         throwsA(isA<EpgParseException>()));

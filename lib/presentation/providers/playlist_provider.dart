@@ -205,7 +205,7 @@ class PlaylistManager {
     ];
   }
 
-  Future<void> _storeChannels(
+  Future<bool> _storeChannels(
     int playlistId,
     List<ProviderChannel> channels,
     PlaylistProgressCallback? onProgress,
@@ -364,10 +364,17 @@ class PlaylistManager {
     String? url,
     String? epgUrl,
   }) async {
+    final playlist = await (_db.select(_db.playlists)
+          ..where((t) => t.id.equals(playlistId)))
+        .getSingleOrNull();
+    final isNewGuide = epgUrl != null && epgUrl != playlist?.epgUrl;
+
     final updates = PlaylistsCompanion(
       name: name != null ? Value(name) : const Value.absent(),
       url: url != null ? Value(url) : const Value.absent(),
       epgUrl: epgUrl != null ? Value(epgUrl) : const Value.absent(),
+      // The time belongs to the old guide.
+      epgUpdatedAt: isNewGuide ? const Value(null) : const Value.absent(),
     );
 
     await (_db.update(_db.playlists)..where((t) => t.id.equals(playlistId)))
@@ -500,11 +507,13 @@ class PlaylistManager {
       _rejectEmpty(channels);
 
       await _db.transaction(() async {
-        await _storeChannels(playlist.id, channels, onProgress);
+        final needsGuide = await _storeChannels(playlist.id, channels, onProgress);
         await (_db.update(_db.playlists)..where((t) => t.id.equals(playlist.id)))
             .write(PlaylistsCompanion(
           channelCount: Value(total),
           lastRefresh: Value(DateTime.now()),
+          // The guide holds only what the channels asked for at the time.
+          epgUpdatedAt: needsGuide ? const Value(null) : const Value.absent(),
           epgUrl: result.epgUrl != null && playlist.epgUrl == null ? Value(result.epgUrl) : const Value.absent(),
         ),);
       });
@@ -547,11 +556,12 @@ class PlaylistManager {
     _rejectEmpty(channels);
 
     await _db.transaction(() async {
-      await _storeChannels(playlist.id, channels, onProgress);
+      final needsGuide = await _storeChannels(playlist.id, channels, onProgress);
       await (_db.update(_db.playlists)..where((t) => t.id.equals(playlist.id)))
           .write(PlaylistsCompanion(
         channelCount: Value(total),
         lastRefresh: Value(DateTime.now()),
+        epgUpdatedAt: needsGuide ? const Value(null) : const Value.absent(),
       ),);
     });
 

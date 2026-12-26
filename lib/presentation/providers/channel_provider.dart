@@ -92,7 +92,18 @@ final favoriteChannelsProvider = Provider<List<Channel>>((ref) {
 /// Current channel notifier - migrated to Riverpod 3.x
 class CurrentChannelNotifier extends Notifier<Channel?> {
   @override
-  Channel? build() => null;
+  Channel? build() {
+    // A refresh can change the address of a channel. Opening it again has to
+    // use the new one.
+    ref.listen(channelsProvider, (_, channels) {
+      final id = state?.id;
+      if (id == null) return;
+      final updated =
+          channels.value?.where((channel) => channel.id == id).firstOrNull;
+      if (updated != null && updated != state) state = updated;
+    });
+    return null;
+  }
 
   void select(Channel? channel) {
     state = channel;

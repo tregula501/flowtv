@@ -104,6 +104,53 @@ void main() {
     expect((await stored()).where((c) => c.isFavorite), isEmpty);
   });
 
+  test('a star stays put when the provider renumbers its addresses', () async {
+    await repository.syncChannels(playlistId, [
+      item('ABC', 'http://h/ch/1'),
+      item('CBS', 'http://h/ch/2'),
+      item('ESPN', 'http://h/ch/3'),
+    ]);
+    final id = await starAndWatch('ESPN');
+    // One more channel, and another name for the group.
+    await repository.syncChannels(playlistId, [
+      item('ABC', 'http://h/ch/1', group: 'All sports'),
+      item('BBC', 'http://h/ch/2', group: 'All sports'),
+      item('CBS', 'http://h/ch/3', group: 'All sports'),
+      item('ESPN', 'http://h/ch/4', group: 'All sports'),
+    ]);
+    final starred = (await stored()).where((c) => c.isFavorite).single;
+    expect(starred.name, 'ESPN');
+    expectKept(starred, id);
+  });
+
+  test('a star does not follow a shared placeholder address', () async {
+    await repository.syncChannels(playlistId, [
+      item('PPV 1', 'http://h/offline.m3u8'),
+      item('UFC', 'http://h/offline.m3u8'),
+    ]);
+    await starAndWatch('UFC');
+    await repository.syncChannels(playlistId, [
+      item('PPV 1', 'http://h/offline.m3u8'),
+      item('Boxing', 'http://h/offline.m3u8'),
+      item('UFC', 'http://h/ufc.m3u8'),
+    ]);
+    expect((await stored()).where((c) => c.isFavorite).map((c) => c.name),
+        ['UFC']);
+  });
+
+  test('reports channels that need guide data nobody asked for yet', () async {
+    expect(
+        await repository.syncChannels(
+            playlistId, [item('A', 'http://h/1', epgId: 'a')]),
+        isTrue);
+    expect(
+        await repository.syncChannels(playlistId, [
+          item('A HD', 'http://h/1', epgId: 'a'),
+          item('B', 'http://h/2'),
+        ]),
+        isFalse);
+  });
+
   test('channels listed twice are not mixed up', () async {
     await repository.syncChannels(playlistId, [
       item('ESPN', 'http://h/u/tok1/101.ts', group: 'A'),

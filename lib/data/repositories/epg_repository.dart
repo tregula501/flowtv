@@ -15,6 +15,9 @@ import '../../core/utils/logger.dart';
 /// [phase] describes what phase we're in (e.g., "Downloading", "Parsing", "Storing")
 typedef ProgressCallback = void Function(int current, int total, String phase);
 
+/// What a guide download has stored: how many programs, and for which channels.
+typedef EpgImport = ({int programs, Set<String> epgIds});
+
 /// Repository for EPG data operations
 class EpgRepository {
   AppDatabase get _db => DatabaseService.instance;
@@ -27,7 +30,7 @@ class EpgRepository {
   /// entire store phase, even though statement execution is already
   /// backgrounded. Stream queries on the main connection still get update
   /// notifications, so open guide views refresh as usual.
-  Future<int> fetchAndStoreEpg(
+  Future<EpgImport> fetchAndStoreEpg(
     String url, {
     ProgressCallback? onProgress,
   }) async {
@@ -57,7 +60,7 @@ class EpgRepository {
   /// whole enclosing context across the isolate boundary — including the
   /// caller's [onProgress] callback and everything it captures (timers,
   /// providers) — which fails with "object is unsendable".
-  static Future<int> Function(AppDatabase) _makeComputation(
+  static Future<EpgImport> Function(AppDatabase) _makeComputation(
     String url,
     String tempDir,
     SendPort progress,
@@ -66,7 +69,7 @@ class EpgRepository {
   }
 
   /// Runs inside the worker isolate — must not touch main-isolate state.
-  static Future<int> _downloadParseAndStore(
+  static Future<EpgImport> _downloadParseAndStore(
     AppDatabase db,
     String url,
     String tempDir,
@@ -78,11 +81,16 @@ class EpgRepository {
 
     final parser = XmltvParser();
     final List<XmltvProgram> programs;
+    var epgIds = <String>{};
     try {
       final result = await parser.parseFromUrl(
         url,
         tempDir: Directory(tempDir),
-        keep: () => _wantedPrograms(db),
+        keep: () async {
+          final wanted = await _wantedPrograms(db);
+          epgIds = wanted.channelIds;
+          return wanted;
+        },
       );
       programs = result.programs;
     } finally {
@@ -137,22 +145,45 @@ class EpgRepository {
     }
 
     // Clean up programs that are over, or belong to no channel any more
-    final deleted = await (db.delete(db.epgPrograms)
-          ..where((t) =>
-              t.endTime.isSmallerThanValue(DateTime.now().subtract(_keepEnded)) |
-              t.channelId.isNotInQuery(_listedEpgIds(db))))
-        .go();
+    final deleted = await _deleteUnneeded(db);
     if (deleted > 0) {
       AppLogger.info('EPG: Cleaned up $deleted stale programs');
       await _reclaimSpace(db);
     }
 
     AppLogger.info('EPG: Upserted $total programs');
-    return total;
+    return (programs: total, epgIds: epgIds);
+  }
+
+  /// In portions. All queries of the app share one connection, and the first
+  /// cleanup of an old, unfiltered guide removes hundreds of thousands of rows.
+  static Future<int> _deleteUnneeded(AppDatabase db) async {
+    const portion = 5000;
+    final programs = db.epgPrograms;
+    var deleted = 0;
+    while (true) {
+      final unneeded = db.selectOnly(programs)
+        ..addColumns([programs.id])
+        ..where(
+          programs.endTime
+                  .isSmallerThanValue(DateTime.now().subtract(_keepEnded)) |
+              programs.channelId.isNotInQuery(_listedEpgIds(db)),
+        )
+        ..limit(portion);
+      final count = await (db.delete(programs)
+            ..where((t) => t.id.isInQuery(unneeded)))
+          .go();
+      deleted += count;
+      if (count < portion) return deleted;
+    }
   }
 
   /// How long programs stay in the guide after they ended.
   static const _keepEnded = Duration(hours: 6);
+
+  /// The guide ids of all channels in all playlists.
+  Future<Set<String>> getListedEpgIds() async =>
+      (await _wantedPrograms(_db)).channelIds;
 
   /// The guide ids of all channels in all playlists.
   static JoinedSelectStatement _listedEpgIds(AppDatabase db) =>

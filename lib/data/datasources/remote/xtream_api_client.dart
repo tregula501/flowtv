@@ -28,10 +28,10 @@ class XtreamUserInfo {
 
   factory XtreamUserInfo.fromJson(Map<String, dynamic> json) {
     return XtreamUserInfo(
-      username: json['username'] ?? '',
-      password: json['password'] ?? '',
-      status: json['status'] ?? '',
-      expDate: json['exp_date'] ?? '',
+      username: '${json['username'] ?? ''}',
+      password: '${json['password'] ?? ''}',
+      status: '${json['status'] ?? ''}',
+      expDate: '${json['exp_date'] ?? ''}',
       isTrial: json['is_trial'] == '1',
       activeCons: int.tryParse(json['active_cons']?.toString() ?? '0') ?? 0,
       maxConnections: int.tryParse(json['max_connections']?.toString() ?? '1') ?? 1,
@@ -312,7 +312,7 @@ class XtreamApiClient {
       throw const ApiException('Authentication failed');
     }
     // Servers report a wrong or expired login with a normal answer.
-    if ('${userInfo['auth'] ?? 1}' == '0') {
+    if (const {'0', 'false'}.contains('${userInfo['auth'] ?? 1}')) {
       final status = '${userInfo['status'] ?? ''}';
       throw ApiException(
         'The provider rejected the login'

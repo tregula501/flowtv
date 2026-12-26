@@ -13,6 +13,27 @@ void main() {
   };
 
   for (final version in downgrades.keys) {
+    test('a database that a v$version app has opened since still opens',
+        () async {
+      final dir = await Directory.systemTemp.createTemp('flowtv_migration');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/flowtv.db');
+      AppDatabase open() =>
+          AppDatabase.fromConnection(DatabaseConnection(NativeDatabase(file)));
+
+      // An older app sets the version back but leaves the columns.
+      var db = open();
+      await db.customStatement('PRAGMA user_version = $version');
+      await db.close();
+
+      for (var start = 0; start < 2; start++) {
+        db = open();
+        expect(await db.select(db.playlists).get(), isEmpty);
+        expect((await db.select(db.appSettingsTable).get()), hasLength(1));
+        await db.close();
+      }
+    });
+
     test('a v$version database opens with its data', () async {
       final dir = await Directory.systemTemp.createTemp('flowtv_migration');
       addTearDown(() => dir.delete(recursive: true));

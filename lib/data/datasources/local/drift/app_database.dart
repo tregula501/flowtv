@@ -150,6 +150,24 @@ class AppDatabase extends _$AppDatabase {
   @override
   int get schemaVersion => 7;
 
+  /// Add [column] unless an earlier start already did.
+  ///
+  /// An older version of the app opens a newer database without complaint, but
+  /// sets its version back. The next start of the new version then repeats the
+  /// migration, and adding a column twice is an error the user cannot get past.
+  Future<void> _addColumnIfMissing(
+    Migrator m,
+    TableInfo<Table, dynamic> table,
+    GeneratedColumn<Object> column,
+  ) async {
+    final existing = await customSelect(
+      'SELECT name FROM pragma_table_info(?)',
+      variables: [Variable.withString(table.actualTableName)],
+    ).get();
+    if (existing.any((row) => row.read<String>('name') == column.name)) return;
+    await m.addColumn(table, column);
+  }
+
   @override
   MigrationStrategy get migration {
     return MigrationStrategy(
@@ -230,14 +248,15 @@ class AppDatabase extends _$AppDatabase {
         }
         if (from < 6) {
           // v5 -> v6: Add refreshPlaylistsOnLaunch toggle (default true).
-          await m.addColumn(
+          await _addColumnIfMissing(
+            m,
             appSettingsTable,
             appSettingsTable.refreshPlaylistsOnLaunch,
           );
         }
         if (from < 7) {
           // v6 -> v7: Remember when the guide of a playlist was last fetched.
-          await m.addColumn(playlists, playlists.epgUpdatedAt);
+          await _addColumnIfMissing(m, playlists, playlists.epgUpdatedAt);
         }
       },
     );

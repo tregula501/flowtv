@@ -5,6 +5,7 @@ import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:flowtv/core/errors/exceptions.dart';
 import 'package:flowtv/data/datasources/local/drift/app_database.dart';
 import 'package:flowtv/data/datasources/remote/xtream_api_client.dart';
+import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/playlist_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -73,6 +74,55 @@ void main() {
     }
   });
 
+  test('the guide is fetched again when channels need more of it', () async {
+    Future<DateTime?> guideTime() async =>
+        (await db.select(db.playlists).getSingle()).epgUpdatedAt;
+
+    pages['list'] = m3u(['ESPN']);
+    final playlist =
+        await manager.addM3uPlaylist(name: 'P', url: '$base/list');
+    await db.update(db.playlists)
+        .write(PlaylistsCompanion(epgUpdatedAt: Value(DateTime(2026))));
+
+    await manager.refreshPlaylist(playlist.id);
+    expect(await guideTime(), DateTime(2026));
+
+    pages['list'] = m3u(['ESPN', 'FS1']);
+    await manager.refreshPlaylist(playlist.id);
+    expect(await guideTime(), isNull);
+  });
+
+  test('a new guide address is fetched at once', () async {
+    pages['list'] = m3u(['ESPN']);
+    final playlist =
+        await manager.addM3uPlaylist(name: 'P', url: '$base/list', epgUrl: 'a');
+    await db.update(db.playlists)
+        .write(PlaylistsCompanion(epgUpdatedAt: Value(DateTime(2026))));
+
+    await manager.updatePlaylist(playlistId: playlist.id, epgUrl: 'a');
+    expect((await db.select(db.playlists).getSingle()).epgUpdatedAt, isNotNull);
+    await manager.updatePlaylist(playlistId: playlist.id, epgUrl: 'b');
+    expect((await db.select(db.playlists).getSingle()).epgUpdatedAt, isNull);
+  });
+
+  test('the selected channel follows a change of its address', () async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    container.listen(currentChannelProvider, (_, _) {});
+    pages['list'] = m3u(['ESPN', 'FS1']);
+    final playlist =
+        await manager.addM3uPlaylist(name: 'P', url: '$base/list');
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    container.read(currentChannelProvider.notifier).select(
+        (await channels()).first);
+
+    pages['list'] = m3u(['ESPN', 'FS1']).replaceAll('/live/', '/new-token/');
+    await manager.refreshPlaylist(playlist.id);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(container.read(currentChannelProvider)!.streamUrl,
+        'http://h/new-token/ESPN.ts');
+  });
+
   test('an empty answer keeps the stored channels', () async {
     pages['list'] = m3u(['ESPN', 'FS1']);
     final playlist =
@@ -118,9 +168,9 @@ void main() {
     });
 
     test('an accepted login is not', () async {
-      for (final auth in ['"auth":1,', '"auth":"1",', '']) {
+      for (final auth in ['"auth":1,', '"auth":"1",', '"auth":true,', '']) {
         pages['get_user_info'] =
-            '{"user_info":{$auth"status":"Active","username":"u"}}';
+            '{"user_info":{$auth"status":"Active","username":5,"exp_date":17}}';
         expect((await client().authenticate()).status, 'Active');
       }
     });

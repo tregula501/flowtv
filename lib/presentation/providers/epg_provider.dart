@@ -1,10 +1,11 @@
 import 'dart:async';
 
-import 'package:drift/drift.dart' show Value;
+import 'package:drift/drift.dart' show BooleanExpressionOperators, Value;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/datasources/local/database_service.dart';
 import '../../data/repositories/epg_repository.dart';
+import '../../core/errors/exceptions.dart';
 import '../../core/utils/logger.dart';
 import 'playlist_provider.dart';
 
@@ -165,6 +166,9 @@ final epgManagerProvider = Provider<EpgManager>((ref) {
   return manager;
 });
 
+/// Which guide: that of a playlist, at the address it had at the time.
+typedef _Guide = ({int playlistId, String url});
+
 class EpgManager {
   EpgManager(this._ref);
 
@@ -178,45 +182,90 @@ class EpgManager {
   final Ref _ref;
   Timer? _autoRefreshTimer;
   ProviderSubscription<Object?>? _playlistSubscription;
-  DateTime? _lastFailure;
-  Future<void>? _running;
+
+  /// The guide being downloaded, and the one that failed last.
+  ({_Guide guide, Future<void> done})? _running;
+  ({_Guide guide, DateTime at, bool isBroken})? _lastFailure;
 
   // Bumped by every start and stop, see [startAutoRefresh].
   int _run = 0;
 
-  /// Fetch the guide of the active playlist. Joins a download that is already
-  /// under way.
-  Future<void> fetchEpg() =>
-      _running ??= _fetchEpg().whenComplete(() => _running = null);
+  /// The active playlist as it is stored right now. [activePlaylistProvider]
+  /// follows a moment later, and a guide that was just saved would look like one
+  /// that is still missing.
+  Future<Playlist?> _activePlaylist() {
+    final db = DatabaseService.instance;
+    return (db.select(db.playlists)
+          ..where((t) => t.isActive)
+          ..limit(1))
+        .getSingleOrNull();
+  }
 
-  Future<void> _fetchEpg() async {
-    final playlist = _ref.read(activePlaylistProvider);
-    final epgUrl = playlist?.epgUrl ?? '';
-    if (playlist == null || epgUrl.isEmpty) {
-      AppLogger.warning('No EPG URL configured');
-      return;
+  /// The guide of [playlist], or null if it has none.
+  static _Guide? _guideOf(Playlist? playlist) {
+    final url = playlist?.epgUrl ?? '';
+    return playlist == null || url.isEmpty
+        ? null
+        : (playlistId: playlist.id, url: url);
+  }
+
+  /// Fetch the guide of the active playlist. Joins a download of the same guide
+  /// that is already under way, and waits for any other one to end.
+  Future<void> fetchEpg() async {
+    while (true) {
+      final guide = _guideOf(await _activePlaylist());
+      if (guide == null) {
+        AppLogger.warning('No EPG URL configured');
+        return;
+      }
+      final running = _running;
+      if (running == null) {
+        final done = _fetchEpg(guide).whenComplete(() {
+          _running = null;
+          // Something may have become due while this was running.
+          if (_autoRefreshTimer != null) scheduleMicrotask(_refreshIfDue);
+        });
+        _running = (guide: guide, done: done);
+        return done;
+      }
+      if (running.guide == guide) return running.done;
+      await running.done.catchError((_) {});
     }
+  }
 
+  Future<void> _fetchEpg(_Guide guide) async {
     _ref.read(epgLoadingProvider.notifier).setLoading(true);
     _ref.read(epgProgressProvider.notifier).startLoading('Downloading EPG...');
 
     try {
       final repo = _ref.read(epgRepositoryProvider);
-      final count = await repo.fetchAndStoreEpg(
-        epgUrl,
+      final result = await repo.fetchAndStoreEpg(
+        guide.url,
         onProgress: (current, total, phase) {
           _ref.read(epgProgressProvider.notifier).updateProgress(current, total, phase);
         },
       );
 
-      final db = DatabaseService.instance;
-      await (db.update(db.playlists)..where((t) => t.id.equals(playlist.id)))
-          .write(PlaylistsCompanion(epgUpdatedAt: Value(DateTime.now())));
+      // Only up to date if the playlist still wants this guide, and has not got
+      // channels since that it was not searched for.
+      final isComplete =
+          result.epgIds.containsAll(await repo.getListedEpgIds());
+      if (isComplete) {
+        final db = DatabaseService.instance;
+        await (db.update(db.playlists)
+              ..where((t) =>
+                  t.id.equals(guide.playlistId) & t.epgUrl.equals(guide.url)))
+            .write(PlaylistsCompanion(epgUpdatedAt: Value(DateTime.now())));
+      }
       _ref.invalidate(epgGridDataProvider);
       _lastFailure = null;
-      AppLogger.info('EPG updated: $count programs');
+      AppLogger.info('EPG updated: ${result.programs} programs');
     } catch (e) {
-      _lastFailure = DateTime.now();
+      _lastFailure = (
+        guide: guide,
+        at: DateTime.now(),
+        isBroken: e is EpgParseException,
+      );
       AppLogger.error('Failed to fetch EPG: $e');
       rethrow;
     } finally {
@@ -243,13 +292,12 @@ class EpgManager {
 
     _autoRefreshTimer = Timer.periodic(_checkEvery, (_) => _refreshIfDue());
 
-    // Also check right away, and whenever another playlist becomes active.
+    // Also check right away, and whenever another playlist becomes active, gets
+    // its channels, or needs another guide.
     _playlistSubscription = _ref.listen(
-      activePlaylistProvider.select((p) => (p?.id, p?.epgUrl)),
-      (_, _) {
-        _lastFailure = null;
-        _refreshIfDue();
-      },
+      activePlaylistProvider.select((p) =>
+          (p?.id, p?.epgUrl, p?.channelCount == 0, p?.epgUpdatedAt == null)),
+      (_, _) => _refreshIfDue(),
       fireImmediately: true,
     );
   }
@@ -264,16 +312,23 @@ class EpgManager {
   }
 
   Future<void> _refreshIfDue() async {
-    final playlist = _ref.read(activePlaylistProvider);
-    if (playlist == null || (playlist.epgUrl ?? '').isEmpty) return;
-    if (_running != null) return;
+    final playlist = await _activePlaylist();
+    final guide = _guideOf(playlist);
+    if (playlist == null || guide == null || _autoRefreshTimer == null) return;
+    // Without channels there is nothing to look for in it yet.
+    if (playlist.channelCount == 0) return;
+    if (_running != null) return; // checks again when it is done
 
     final now = DateTime.now();
-    final lastFailure = _lastFailure;
-    if (lastFailure != null && now.difference(lastFailure) < _retryAfter) return;
+    final interval = Duration(hours: _ref.read(epgRefreshIntervalProvider));
+
+    final failure = _lastFailure;
+    if (failure != null && failure.guide == guide) {
+      final wait = failure.isBroken ? interval : _retryAfter;
+      if (now.difference(failure.at) < wait) return;
+    }
 
     final updatedAt = playlist.epgUpdatedAt;
-    final interval = Duration(hours: _ref.read(epgRefreshIntervalProvider));
     if (updatedAt != null && now.difference(updatedAt) < interval) return;
 
     AppLogger.info('EPG auto-refresh: last update ${updatedAt ?? 'never'}');

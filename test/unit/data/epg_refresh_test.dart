@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -16,12 +17,16 @@ class _FakeRepository extends EpgRepository {
   final fetched = <String>[];
   Object? error;
 
+  /// While set, downloads do not finish.
+  Completer<void>? hold;
+
   @override
-  Future<int> fetchAndStoreEpg(String url,
+  Future<EpgImport> fetchAndStoreEpg(String url,
       {ProgressCallback? onProgress}) async {
     fetched.add(url);
+    await hold?.future;
     if (error case final error?) throw error;
-    return 1;
+    return (programs: 1, epgIds: await getListedEpgIds());
   }
 }
 
@@ -32,6 +37,7 @@ void main() {
     String name, {
     bool active = true,
     DateTime? epgUpdatedAt,
+    int channelCount = 1,
   }) =>
       db.into(db.playlists).insert(PlaylistsCompanion.insert(
             name: name,
@@ -41,6 +47,7 @@ void main() {
             isActive: Value(active),
             epgUrl: Value('http://example.test/$name.xml'),
             epgUpdatedAt: Value(epgUpdatedAt),
+            channelCount: Value(channelCount),
           ));
 
   Future<void> saveInterval(int hours) => db
@@ -123,6 +130,88 @@ void main() {
       expect(container.read(epgLastUpdateProvider), isNull);
     });
 
+    test('waits until the playlist has channels', () async {
+      await addPlaylist('a', channelCount: 0);
+      await launch();
+      expect(repository.fetched, isEmpty);
+
+      await db.update(db.playlists)
+          .write(const PlaylistsCompanion(channelCount: Value(5)));
+      await settle();
+      expect(repository.fetched, hasLength(1));
+    });
+
+    test('fetches from a changed address at once, also during a download',
+        () async {
+      final id = await addPlaylist('a');
+      repository = _FakeRepository();
+      await launch();
+      expect(repository.fetched, ['http://example.test/a.xml']);
+
+      final manager = container.read(playlistManagerProvider);
+      await manager.updatePlaylist(playlistId: id, epgUrl: 'http://new/1.xml');
+      await settle();
+      expect(repository.fetched.last, 'http://new/1.xml');
+
+      final hold = repository.hold = Completer<void>();
+      await manager.updatePlaylist(playlistId: id, epgUrl: 'http://new/2.xml');
+      await settle();
+      await manager.updatePlaylist(playlistId: id, epgUrl: 'http://new/3.xml');
+      await settle();
+      repository.hold = null;
+      hold.complete();
+      await settle();
+      expect(repository.fetched.last, 'http://new/3.xml');
+      expect(container.read(epgLastUpdateProvider), isNotNull);
+    });
+
+    test('switching playlist during a download fetches the other one too',
+        () async {
+      for (final failing in [false, true]) {
+        await db.delete(db.playlists).go();
+        await addPlaylist('a', epgUpdatedAt: DateTime.now());
+        final b = await addPlaylist('b', active: false);
+        await launch();
+        final hold = repository.hold = Completer<void>();
+        if (failing) repository.error = const SocketException('down');
+        unawaited(container
+            .read(epgManagerProvider)
+            .fetchEpg()
+            .catchError((Object _) {}));
+        await settle();
+
+        await container.read(playlistManagerProvider).setActivePlaylist(b);
+        await settle();
+        repository.hold = null;
+        hold.complete();
+        await Future<void>.delayed(Duration.zero);
+        repository.error = null;
+        await settle();
+        expect(repository.fetched,
+            ['http://example.test/a.xml', 'http://example.test/b.xml'],
+            reason: 'failing: $failing');
+        container.dispose();
+      }
+    });
+
+    test('a manual refresh of another playlist does not join the wrong one',
+        () async {
+      await addPlaylist('a', epgUpdatedAt: DateTime.now());
+      final b =
+          await addPlaylist('b', active: false, epgUpdatedAt: DateTime.now());
+      await launch();
+      final hold = repository.hold = Completer<void>();
+      final manager = container.read(epgManagerProvider);
+      unawaited(manager.fetchEpg());
+      await container.read(playlistManagerProvider).setActivePlaylist(b);
+      await settle();
+      final second = manager.fetchEpg();
+      repository.hold = null;
+      hold.complete();
+      await second;
+      expect(repository.fetched.last, 'http://example.test/b.xml');
+    });
+
     test('two requests share one download', () async {
       await addPlaylist('a', epgUpdatedAt: DateTime.now());
       await launch();
@@ -165,10 +254,11 @@ void main() {
         startTime: DateTime(2030),
         endTime: DateTime(2030, 1, 2)));
 
-    final count = await EpgRepository()
+    final result = await EpgRepository()
         .fetchAndStoreEpg('http://127.0.0.1:${server.port}/guide');
 
-    expect(count, 1);
+    expect(result.programs, 1);
+    expect(result.epgIds, {'espn'});
     expect((await db.select(db.epgPrograms).get()).map((p) => p.title),
         ['Football']);
     expect(temp.listSync(), isEmpty, reason: 'the download must be deleted');

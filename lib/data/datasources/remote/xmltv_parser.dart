@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -86,9 +87,14 @@ class XmltvParser {
     Directory tempDir,
     Future<XmltvFilter> Function()? keep,
   ) async {
-    final dir = await tempDir.createTemp('epg');
+    // Always the same place, emptied first. If the app is closed during a
+    // download, nobody else cleans up after it.
+    final dir = Directory('${tempDir.path}/flowtv_epg');
     final file = File('${dir.path}/guide.xml');
     try {
+      if (await dir.exists()) await dir.delete(recursive: true);
+      await dir.create(recursive: true);
+
       AppLogger.info('Fetching EPG from: $url');
 
       await _dio.download(
@@ -117,6 +123,31 @@ class XmltvParser {
     }
   }
 
+  static const _longestTag = 1 << 20;
+
+  /// Keeps `&amp;` and the like from being split between two pieces of text.
+  /// The XML decoder reads each piece on its own and would not recognize them.
+  static final _keepEntitiesWhole = StreamTransformer<String, String>((input, cancelOnError) {
+    var held = '';
+    return input
+        .transform(StreamTransformer<String, String>.fromHandlers(
+          handleData: (data, sink) {
+            final text = held + data;
+            final start = text.lastIndexOf('&');
+            final isOpen = start >= 0 &&
+                text.length - start < 12 &&
+                !text.contains(';', start);
+            held = isOpen ? text.substring(start) : '';
+            sink.add(isOpen ? text.substring(0, start) : text);
+          },
+          handleDone: (sink) {
+            if (held.isNotEmpty) sink.add(held);
+            sink.close();
+          },
+        ))
+        .listen(null, cancelOnError: cancelOnError);
+  });
+
   /// Parse a downloaded XMLTV file, gzipped or not, without loading it whole.
   Future<XmltvParseResult> parseFile(File file, {XmltvFilter? filter}) async {
     final head = await file.openRead(0, 2).expand((bytes) => bytes).toList();
@@ -126,11 +157,26 @@ class XmltvParser {
     if (isGzip) bytes = bytes.transform(gzip.decoder);
 
     final reader = _XmltvReader(filter);
+    var unread = 0;
     try {
       await bytes
           .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(_keepEntitiesWhole)
+          .map((text) {
+            // The decoder waits for more when it cannot make sense of the text,
+            // and starts over with every piece. No tag is anywhere near this
+            // long, so there is nothing to wait for.
+            unread += text.length;
+            if (unread > _longestTag) {
+              throw const EpgParseException('Invalid EPG: broken markup');
+            }
+            return text;
+          })
           .toXmlEvents()
-          .forEach((events) => events.forEach(reader.add));
+          .forEach((events) {
+            if (events.isNotEmpty) unread = 0;
+            events.forEach(reader.add);
+          });
       return reader.finish();
     } on EpgParseException {
       rethrow;
@@ -327,9 +373,11 @@ class _XmltvReader {
           }
         }
       }
-    } else if (event is XmlTextEvent) {
+    } else if (event is XmlTextEvent || event is XmlCDATAEvent) {
       if (_inProgramme && _currentChild != null) {
-        final text = event.value;
+        final text = event is XmlCDATAEvent
+            ? event.value
+            : (event as XmlTextEvent).value;
         switch (_currentChild) {
           case 'title':
             _title = (_title ?? '') + text;

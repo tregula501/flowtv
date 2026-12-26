@@ -24,12 +24,14 @@ class ChannelRepository {
   ///
   /// Channels that are still listed keep their row, and with it their id,
   /// favorite star and watch history. Only channels that are gone are deleted.
-  Future<void> syncChannels(
+  ///
+  /// Returns whether a channel now refers to guide data that none did before.
+  Future<bool> syncChannels(
     int playlistId,
     List<ProviderChannel> incoming, {
     void Function(int processed)? onProgress,
   }) async {
-    await _db.transaction(() async {
+    return _db.transaction(() async {
       final stored = await (_db.select(_db.channels)
             ..where((t) => t.playlistId.equals(playlistId)))
           .get();
@@ -58,6 +60,10 @@ class ChannelRepository {
       await _deleteChannels(
         [for (final c in stored) if (!kept.contains(c.id)) c.id],
       );
+
+      final knownEpgIds = {for (final c in stored) c.epgId};
+      return incoming
+          .any((c) => c.epgId != null && !knownEpgIds.contains(c.epgId));
     });
   }
 
@@ -103,9 +109,9 @@ class ChannelRepository {
 /// Find the stored row of every incoming channel, or null if it is new.
 ///
 /// Neither the name nor the address identifies a channel on its own: event
-/// channels are renamed every day, and addresses contain a token that some
-/// providers change. So this goes from the strictest comparison to the loosest,
-/// and each stored row is used at most once.
+/// channels are renamed every day, and addresses contain a token or a number
+/// that some providers change. So this goes from the strictest comparison to the
+/// loosest, and each stored row is used at most once.
 List<Channel?> matchChannels(
   List<Channel> stored,
   List<ProviderChannel> incoming,
@@ -146,14 +152,16 @@ List<Channel?> matchChannels(
 
   pass((name, url, group) => (url, name, group));
   pass((name, url, group) => (url, name));
-  pass((name, url, group) => url);
-  // The address changed. The name has to match from here on.
+  // The address changed.
   pass((name, url, group) {
     final streamId = _streamIdPattern.firstMatch(url)?.group(1);
     return streamId == null ? null : (streamId, name);
   });
   pass((name, url, group) => (name, group), onlyIfUnique: true);
   pass((name, url, group) => name, onlyIfUnique: true);
+  // Only now the address alone, for channels whose name is gone. A provider that
+  // numbers its channels gives the address of one to another when it adds some.
+  pass((name, url, group) => url);
 
   return matches;
 }
