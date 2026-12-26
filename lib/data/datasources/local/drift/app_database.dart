@@ -23,6 +23,7 @@ class Playlists extends Table {
   TextColumn get epgUrl => text().nullable()();
   TextColumn get type => textEnum<PlaylistType>()();
   DateTimeColumn get lastRefresh => dateTime().nullable()();
+  DateTimeColumn get epgUpdatedAt => dateTime().nullable()();
   IntColumn get channelCount => integer().withDefault(const Constant(0))();
   BoolColumn get isActive => boolean().withDefault(const Constant(false))();
   DateTimeColumn get createdAt => dateTime()();
@@ -147,7 +148,7 @@ class AppDatabase extends _$AppDatabase {
 
   // Bump this when you change the schema. Add a migration step below.
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   @override
   MigrationStrategy get migration {
@@ -233,6 +234,10 @@ class AppDatabase extends _$AppDatabase {
             appSettingsTable,
             appSettingsTable.refreshPlaylistsOnLaunch,
           );
+        }
+        if (from < 7) {
+          // v6 -> v7: Remember when the guide of a playlist was last fetched.
+          await m.addColumn(playlists, playlists.epgUpdatedAt);
         }
       },
     );

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../../core/utils/logger.dart';
 import '../../../core/utils/secure_storage.dart';
@@ -23,6 +24,10 @@ class DatabaseService {
     }
     return _database!;
   }
+
+  /// Use [database] instead of the one on disk.
+  @visibleForTesting
+  static set instance(AppDatabase database) => _database = database;
 
   /// Initialize the database
   static Future<void> initialize() async {

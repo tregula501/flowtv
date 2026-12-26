@@ -489,6 +489,15 @@ class _ChannelContent extends ConsumerWidget {
     final isSearching = ref.watch(channelSearchQueryProvider).isNotEmpty;
 
     if (channels.isEmpty) {
+      // An empty list only means "no channels" once they have been read.
+      final stored = ref.watch(channelsProvider);
+      if (stored.hasError) {
+        return AppErrorView(
+          message: l10n.failedToLoadChannels,
+          onRetry: () => ref.invalidate(channelsProvider),
+        );
+      }
+      if (stored.isLoading) return const SkeletonChannelGrid();
       return Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,

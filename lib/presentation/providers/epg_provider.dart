@@ -87,27 +87,26 @@ final epgLoadingProvider = NotifierProvider<EpgLoadingNotifier, bool>(
   EpgLoadingNotifier.new,
 );
 
-/// EPG last update notifier - migrated to Riverpod 3.x
-class EpgLastUpdateNotifier extends Notifier<DateTime?> {
-  @override
-  DateTime? build() => null;
-
-  void setLastUpdate(DateTime? time) {
-    state = time;
-  }
-}
-
-/// EPG last update time
-final epgLastUpdateProvider = NotifierProvider<EpgLastUpdateNotifier, DateTime?>(
-  EpgLastUpdateNotifier.new,
+/// When the guide of the active playlist was last downloaded, or null if never.
+final epgLastUpdateProvider = Provider<DateTime?>(
+  (ref) => ref.watch(activePlaylistProvider.select((p) => p?.epgUpdatedAt)),
 );
 
 /// EPG refresh interval notifier - persists to database
 class EpgRefreshIntervalNotifier extends Notifier<int> {
+  late Future<void> _loading;
+
   @override
   int build() {
-    _loadFromDatabase();
+    _loading = _loadFromDatabase();
     return 6; // default 6 hours until DB value loads
+  }
+
+  /// The user's setting. [state] is only the default until it has been read,
+  /// so anything that acts on it at startup has to wait for this.
+  Future<int> get saved async {
+    await _loading;
+    return state;
   }
 
   Future<void> _loadFromDatabase() async {
@@ -167,15 +166,33 @@ final epgManagerProvider = Provider<EpgManager>((ref) {
 });
 
 class EpgManager {
-  final Ref _ref;
-  Timer? _autoRefreshTimer;
-
   EpgManager(this._ref);
 
-  /// Fetch EPG for active playlist
-  Future<void> fetchEpg() async {
-    final epgUrl = _ref.read(activePlaylistProvider)?.epgUrl;
-    if (epgUrl == null) {
+  /// How often to look whether a refresh is due. Much shorter than any refresh
+  /// interval, so that a refresh is late by minutes and not by hours.
+  static const _checkEvery = Duration(minutes: 15);
+
+  /// How long to leave a provider alone after a failed download.
+  static const _retryAfter = Duration(hours: 1);
+
+  final Ref _ref;
+  Timer? _autoRefreshTimer;
+  ProviderSubscription<Object?>? _playlistSubscription;
+  DateTime? _lastFailure;
+  Future<void>? _running;
+
+  // Bumped by every start and stop, see [startAutoRefresh].
+  int _run = 0;
+
+  /// Fetch the guide of the active playlist. Joins a download that is already
+  /// under way.
+  Future<void> fetchEpg() =>
+      _running ??= _fetchEpg().whenComplete(() => _running = null);
+
+  Future<void> _fetchEpg() async {
+    final playlist = _ref.read(activePlaylistProvider);
+    final epgUrl = playlist?.epgUrl ?? '';
+    if (playlist == null || epgUrl.isEmpty) {
       AppLogger.warning('No EPG URL configured');
       return;
     }
@@ -192,9 +209,14 @@ class EpgManager {
         },
       );
 
-      _ref.read(epgLastUpdateProvider.notifier).setLastUpdate(DateTime.now());
+      final db = DatabaseService.instance;
+      await (db.update(db.playlists)..where((t) => t.id.equals(playlist.id)))
+          .write(PlaylistsCompanion(epgUpdatedAt: Value(DateTime.now())));
+      _ref.invalidate(epgGridDataProvider);
+      _lastFailure = null;
       AppLogger.info('EPG updated: $count programs');
     } catch (e) {
+      _lastFailure = DateTime.now();
       AppLogger.error('Failed to fetch EPG: $e');
       rethrow;
     } finally {
@@ -203,114 +225,63 @@ class EpgManager {
     }
   }
 
-  /// Fetch EPG from specific URL
-  Future<int> fetchEpgFromUrl(String url) async {
-    _ref.read(epgLoadingProvider.notifier).setLoading(true);
-    _ref.read(epgProgressProvider.notifier).startLoading('Downloading EPG...');
+  /// Keep the guide fresh at the interval the user has chosen. Call again after
+  /// the interval has changed.
+  Future<void> startAutoRefresh() async {
+    stopAutoRefresh();
+    final run = _run;
 
-    try {
-      final repo = _ref.read(epgRepositoryProvider);
-      final count = await repo.fetchAndStoreEpg(
-        url,
-        onProgress: (current, total, phase) {
-          _ref.read(epgProgressProvider.notifier).updateProgress(current, total, phase);
-        },
-      );
+    final intervalHours =
+        await _ref.read(epgRefreshIntervalProvider.notifier).saved;
+    if (run != _run) return; // stopped or restarted in the meantime
 
-      _ref.read(epgLastUpdateProvider.notifier).setLastUpdate(DateTime.now());
-      return count;
-    } finally {
-      _ref.read(epgLoadingProvider.notifier).setLoading(false);
-      _ref.read(epgProgressProvider.notifier).stopLoading();
-    }
-  }
-
-  /// Start auto-refresh timer
-  void startAutoRefresh() {
-    stopAutoRefresh(); // Cancel any existing timer
-
-    final intervalHours = _ref.read(epgRefreshIntervalProvider);
     if (intervalHours <= 0) {
       AppLogger.info('EPG auto-refresh disabled');
       return;
     }
-
     AppLogger.info('EPG auto-refresh started: every $intervalHours hours');
 
-    // Schedule periodic refresh
-    _autoRefreshTimer = Timer.periodic(
-      Duration(hours: intervalHours),
-      (_) => _autoRefreshIfNeeded(),
-    );
+    _autoRefreshTimer = Timer.periodic(_checkEvery, (_) => _refreshIfDue());
 
-    // Also check immediately on startup if refresh is needed
-    _autoRefreshIfNeeded();
+    // Also check right away, and whenever another playlist becomes active.
+    _playlistSubscription = _ref.listen(
+      activePlaylistProvider.select((p) => (p?.id, p?.epgUrl)),
+      (_, _) {
+        _lastFailure = null;
+        _refreshIfDue();
+      },
+      fireImmediately: true,
+    );
   }
 
   /// Stop auto-refresh timer
   void stopAutoRefresh() {
+    _run++;
     _autoRefreshTimer?.cancel();
     _autoRefreshTimer = null;
+    _playlistSubscription?.close();
+    _playlistSubscription = null;
   }
 
-  /// Check if EPG needs refresh and do it
-  Future<void> _autoRefreshIfNeeded() async {
-    final lastUpdate = _ref.read(epgLastUpdateProvider);
-    final intervalHours = _ref.read(epgRefreshIntervalProvider);
+  Future<void> _refreshIfDue() async {
+    final playlist = _ref.read(activePlaylistProvider);
+    if (playlist == null || (playlist.epgUrl ?? '').isEmpty) return;
+    if (_running != null) return;
 
-    if (lastUpdate == null) {
-      // The in-memory timestamp resets on every app start, but the EPG store
-      // survives. If the DB already covers the next hour, skip the startup
-      // fetch — re-downloading and re-storing the whole feed on every launch
-      // blocks the UI for minutes on large playlists. The periodic timer and
-      // manual refresh still handle real staleness.
-      try {
-        final now = DateTime.now();
-        final existing = await _ref
-            .read(epgRepositoryProvider)
-            .getProgramsForTimeRange(now, now.add(const Duration(hours: 1)));
-        final hasUsableGuide =
-            existing.values.any((programs) => programs.isNotEmpty);
-        if (hasUsableGuide) {
-          AppLogger.info(
-              'EPG auto-refresh: usable guide data in DB — skipping startup fetch');
-          _ref.read(epgLastUpdateProvider.notifier).setLastUpdate(now);
-          return;
-        }
-      } catch (e) {
-        AppLogger.warning('EPG freshness check failed: $e');
-      }
+    final now = DateTime.now();
+    final lastFailure = _lastFailure;
+    if (lastFailure != null && now.difference(lastFailure) < _retryAfter) return;
 
-      AppLogger.info('EPG auto-refresh: first fetch');
-      try {
-        await fetchEpg();
-      } catch (e) {
-        AppLogger.error('EPG auto-refresh failed: $e');
-      }
-      return;
+    final updatedAt = playlist.epgUpdatedAt;
+    final interval = Duration(hours: _ref.read(epgRefreshIntervalProvider));
+    if (updatedAt != null && now.difference(updatedAt) < interval) return;
+
+    AppLogger.info('EPG auto-refresh: last update ${updatedAt ?? 'never'}');
+    try {
+      await fetchEpg();
+    } catch (e) {
+      AppLogger.error('EPG auto-refresh failed: $e');
     }
-
-    final hoursSinceUpdate = DateTime.now().difference(lastUpdate).inHours;
-    if (hoursSinceUpdate >= intervalHours) {
-      AppLogger.info('EPG auto-refresh: $hoursSinceUpdate hours since last update');
-      try {
-        await fetchEpg();
-      } catch (e) {
-        AppLogger.error('EPG auto-refresh failed: $e');
-      }
-    } else {
-      AppLogger.info('EPG auto-refresh: skipped, only $hoursSinceUpdate hours since last update');
-    }
-  }
-
-  /// Check if EPG is stale (needs refresh)
-  bool isEpgStale() {
-    final lastUpdate = _ref.read(epgLastUpdateProvider);
-    if (lastUpdate == null) return true;
-
-    final intervalHours = _ref.read(epgRefreshIntervalProvider);
-    final hoursSinceUpdate = DateTime.now().difference(lastUpdate).inHours;
-    return hoursSinceUpdate >= intervalHours;
   }
 }
 

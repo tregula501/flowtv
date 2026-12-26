@@ -9,14 +9,22 @@ import 'playlist_provider.dart';
 
 /// Channels for active playlist
 final channelsProvider = StreamProvider<List<Channel>>((ref) {
-  final activePlaylist = ref.watch(activePlaylistProvider);
+  // Only the id: anything else about the playlist can change without its
+  // channels changing, and reloading would empty the list for a moment.
+  final playlistId = ref.watch(activePlaylistProvider.select((p) => p?.id));
 
-  if (activePlaylist == null) {
+  if (playlistId == null) {
     return Stream.value([]);
   }
 
   final db = DatabaseService.instance;
-  return (db.select(db.channels)..where((t) => t.playlistId.equals(activePlaylist.id))).watch();
+  return (db.select(db.channels)
+        ..where((t) => t.playlistId.equals(playlistId))
+        ..orderBy([
+          (t) => OrderingTerm.asc(t.sortOrder),
+          (t) => OrderingTerm.asc(t.id),
+        ]))
+      .watch();
 });
 
 /// Groups/categories for active playlist
