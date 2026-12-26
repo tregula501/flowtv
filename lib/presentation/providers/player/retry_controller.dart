@@ -36,6 +36,10 @@ class RetryController {
   /// Invoked right before each reconnect re-open.
   void Function()? onOpenAttempt;
 
+  /// What to open for a channel.
+  Media Function(Channel channel) mediaFor =
+      (channel) => Media(channel.streamUrl);
+
   /// Whether the reopened stream is really playing.
   bool Function()? hasPlaybackStarted;
 
@@ -139,7 +143,7 @@ class RetryController {
 
     // Not awaited: on a silent server this may never return.
     unawaited(Future.sync(
-      () => player?.open(Media(channel.streamUrl), play: true),
+      () => player?.open(mediaFor(channel), play: true),
     ).catchError((Object e) {
       if (!abandoned()) _attemptError ??= e.toString();
     }));

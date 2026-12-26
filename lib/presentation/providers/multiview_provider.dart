@@ -9,7 +9,11 @@ import '../../core/utils/logger.dart';
 import '../../core/utils/mpv_buffer_config.dart';
 import '../../core/models/buffer_size.dart';
 import 'channel_provider.dart';
-import 'player_provider.dart' show playerControllerProvider, playerFactoryProvider;
+import 'player_provider.dart'
+    show
+        isFatalPlayerError,
+        playerControllerProvider,
+        playerFactoryProvider;
 
 /// Maximum number of views in multi-view mode
 const int maxMultiViewChannels = 4;
@@ -207,9 +211,27 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
 
     subs.add(
       player.stream.error.listen((error) {
-        if (error.isNotEmpty) {
-          AppLogger.error('MultiView slot $index error: $error');
-          _updateSlot(index, (slot) => slot.copyWith(error: error));
+        if (error.isEmpty) return;
+        AppLogger.error('MultiView slot $index error: $error');
+        // A tile that shows a picture gets over it. If not, the stream ends.
+        final isShowing = player.state.position > Duration.zero;
+        if (isShowing && !isFatalPlayerError(error)) return;
+        _updateSlot(index, (slot) => slot.copyWith(error: error));
+      }),
+    );
+
+    subs.add(
+      player.stream.completed.listen((completed) {
+        if (!completed) return;
+        AppLogger.warning('MultiView slot $index: Stream ended');
+        _updateSlot(index, (slot) => slot.copyWith(error: 'Stream ended'));
+      }),
+    );
+
+    subs.add(
+      player.stream.position.listen((position) {
+        if (position > Duration.zero && state.slots[index].error != null) {
+          _updateSlot(index, (slot) => slot.copyWith(clearError: true));
         }
       }),
     );
@@ -240,7 +262,7 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
   /// What was playing on the home screen when multi-view was opened. Kept here
   /// and not in the screen, so that it survives leaving and coming straight
   /// back.
-  ({Channel channel, bool wasPlaying})? _interrupted;
+  ({Channel channel, bool wasPlaying, Duration filmPosition})? _interrupted;
 
   /// Open multi-view.
   ///
@@ -253,14 +275,26 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
     final mainPlayer = ref.read(playerControllerProvider.notifier);
     final channel = mainPlayer.currentChannel;
     if (channel != null) {
-      resumeOnLeave(channel, wasPlaying: mainPlayer.isPlaybackWanted);
+      resumeOnLeave(
+        channel,
+        wasPlaying: mainPlayer.isPlaybackWanted,
+        filmPosition: mainPlayer.filmPosition,
+      );
       mainPlayer.stop();
     }
   }
 
   /// Have [channel] take over the main player again once multi-view is closed.
-  void resumeOnLeave(Channel channel, {bool wasPlaying = true}) =>
-      _interrupted = (channel: channel, wasPlaying: wasPlaying);
+  void resumeOnLeave(
+    Channel channel, {
+    bool wasPlaying = true,
+    Duration filmPosition = Duration.zero,
+  }) =>
+      _interrupted = (
+        channel: channel,
+        wasPlaying: wasPlaying,
+        filmPosition: filmPosition,
+      );
 
   /// Close multi-view and give the main player back what it was playing.
   Future<void> leave() async {
@@ -280,9 +314,11 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
       return;
     }
     if (interrupted.wasPlaying) {
-      await mainPlayer.playChannel(interrupted.channel);
+      await mainPlayer.playChannel(interrupted.channel,
+          startAt: interrupted.filmPosition);
     } else {
-      mainPlayer.holdChannel(interrupted.channel);
+      mainPlayer.holdChannel(interrupted.channel,
+          startAt: interrupted.filmPosition);
     }
   }
 

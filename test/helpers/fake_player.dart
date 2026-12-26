@@ -40,6 +40,9 @@ class FakePlayer extends Fake implements Player {
   /// How long tearing the player down takes.
   Duration disposeDelay = Duration.zero;
 
+  /// The position each stream was opened at.
+  final List<Duration> startedAt = [];
+
   bool disposed = false;
   double volume = 100;
   String? current;
@@ -53,6 +56,7 @@ class FakePlayer extends Fake implements Player {
   final _positionEvents = StreamController<Duration>.broadcast(sync: true);
   final _durationEvents = StreamController<Duration>.broadcast(sync: true);
   final _bufferingEvents = StreamController<bool>.broadcast(sync: true);
+  final _bufferEvents = StreamController<Duration>.broadcast(sync: true);
   final _errorEvents = StreamController<String>.broadcast(sync: true);
 
   /// Channels that can currently be seen or heard.
@@ -64,6 +68,13 @@ class FakePlayer extends Fake implements Player {
   void emitError(String error) => _errorEvents.add(error);
 
   void emitDuration(Duration duration) => _durationEvents.add(duration);
+
+  /// The real one reports no buffering any more once it knows the format, even
+  /// if it still waits for its buffer to fill up to [filled].
+  void emitBuffered(Duration filled) {
+    _bufferingEvents.add(false);
+    _bufferEvents.add(filled);
+  }
 
   /// The connection drops: mpv reaches the end of the stream.
   void drop() {
@@ -119,7 +130,7 @@ class FakePlayer extends Fake implements Player {
         const Stream.empty(),
         _bufferingEvents.stream,
         const Stream.empty(),
-        const Stream.empty(),
+        _bufferEvents.stream,
         const Stream.empty(),
         const Stream.empty(),
         const Stream.empty(),
@@ -143,6 +154,8 @@ class FakePlayer extends Fake implements Player {
     calls.add('open $url');
     _reset();
     current = url;
+    startedAt.add(playable.start ?? Duration.zero);
+    _position = startedAt.last;
     _setPlaying(play);
     _bufferingEvents.add(true);
     Timer(startDelay, () {

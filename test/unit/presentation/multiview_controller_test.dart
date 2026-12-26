@@ -73,6 +73,20 @@ void main() {
     expect(players.created.last.disposed, isFalse);
   });
 
+  test('a harmless error does not stay on a tile that is playing', () async {
+    players.alive.add(testChannel(1).streamUrl);
+    await controller.setChannelInSlot(0, testChannel(1));
+    final player = players.created.single..emitError('tcp: refused');
+    expect(state().slots[0].error, isNotNull);
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    expect(state().slots[0].error, isNull, reason: 'it plays now');
+
+    player.emitError('Error decoding audio.');
+    expect(state().slots[0].error, isNull);
+    player.drop();
+    expect(state().slots[0].error, isNotNull);
+  });
+
   test('disposing the provider releases every player', () async {
     await controller.setChannelInSlot(0, testChannel(1));
     await controller.setChannelInSlot(1, testChannel(2));

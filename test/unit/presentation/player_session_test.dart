@@ -3,6 +3,7 @@ import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:media_kit/media_kit.dart' show Media;
 
 import '../../helpers/fake_player.dart';
 
@@ -121,6 +122,54 @@ void main() {
       async.elapse(const Duration(seconds: 6));
       expect(state().error, contains('not sending any data'));
       expect(player.current, isNull);
+    });
+  });
+
+  test('a large buffer may take its time to fill', () {
+    run((async, controller, player, state) {
+      player.alive.clear();
+      controller.playChannel(a);
+      for (var s = 1; s <= 15; s++) {
+        async.elapse(const Duration(seconds: 1));
+        player.emitBuffered(Duration(seconds: s));
+        expect(state().isBuffering, isTrue,
+            reason: 'nothing to see yet after $s s');
+        expect(state().error, isNull);
+      }
+      player.alive.add(a.streamUrl);
+      player.open(Media(a.streamUrl));
+      async.elapse(const Duration(seconds: 2));
+      expect(state().isBuffering, isFalse);
+      expect(player.isAudible, isTrue);
+    });
+  });
+
+  test('a channel that goes silent before it has started shows an error', () {
+    run((async, controller, player, state) {
+      player.alive.clear();
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 1));
+      player.emitBuffered(const Duration(seconds: 1));
+      async.elapse(const Duration(seconds: 10));
+      expect(state().error, contains('not sending any data'));
+      expect(state().isBuffering, isFalse);
+      expect(player.current, isNull);
+    });
+  });
+
+  test('nothing seems to load once the player is paused or closed', () {
+    run((async, controller, player, state) {
+      player.alive.clear();
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 1));
+      controller.pause();
+      async.elapse(const Duration(seconds: 1));
+      expect(state().isBuffering, isFalse);
+      controller.play();
+      expect(state().isBuffering, isTrue);
+      controller.stop();
+      async.elapse(const Duration(seconds: 1));
+      expect(state().isBuffering, isFalse);
     });
   });
 
@@ -328,6 +377,43 @@ void main() {
       player.drop();
       async.elapse(const Duration(seconds: 10));
       expect(player.opened, ['3', '3']);
+      expect(player.startedAt.last, greaterThan(const Duration(seconds: 15)),
+          reason: 'there is no way to seek back to where it was');
+
+      final position = state().position;
+      controller.refreshChannel(film);
+      async.elapse(const Duration(seconds: 10));
+      expect(player.startedAt.last, position);
+    });
+  });
+
+  test('a film starts at the beginning after it was closed or has ended', () {
+    final film = testChannel(3, isVod: true);
+    for (final ended in [false, true]) {
+      run((async, controller, player, state) {
+        player.alive.add(film.streamUrl);
+        controller.playChannel(film);
+        player.emitDuration(const Duration(seconds: 25));
+        async.elapse(const Duration(seconds: 22));
+        ended ? player.drop() : controller.stop();
+        async.elapse(const Duration(seconds: 1));
+        controller.playChannel(film);
+        async.elapse(const Duration(seconds: 1));
+        expect(player.startedAt, [Duration.zero, Duration.zero],
+            reason: 'ended: $ended');
+      });
+    }
+  });
+
+  test('a live channel in a film group is never opened at a position', () {
+    final live = testChannel(3, isVod: true);
+    run((async, controller, player, state) {
+      player.alive.add(live.streamUrl);
+      controller.playChannel(live);
+      async.elapse(const Duration(seconds: 20));
+      player.drop();
+      async.elapse(const Duration(seconds: 10));
+      expect(player.startedAt, [Duration.zero, Duration.zero]);
     });
   });
 
