@@ -729,6 +729,86 @@ void main() {
     });
   });
 
+  group('pressing the channel that is on', () {
+    Future<_App> pumpButton(WidgetTester tester, {bool isCasting = false}) =>
+        pumpPlayer(
+          tester,
+          Consumer(
+            builder: (context, ref, _) => TextButton(
+              onPressed: () => openChannel(ref, _news),
+              child: const Text('Open'),
+            ),
+          ),
+          size: const Size(410, 750),
+          current: _news,
+          isCasting: isCasting,
+        );
+    final button = find.text('Open');
+
+    testWidgets('does nothing while it loads or plays', (tester) async {
+      final app = await pumpButton(tester);
+      await app.tap(button);
+      expect(app.opened, ['2.ts'], reason: 'nothing was open yet');
+      final player = app.players.created.single;
+      player.calls.clear();
+      for (var i = 0; i < 4; i++) {
+        await app.tap(button);
+      }
+      expect(player.calls, isEmpty);
+      await app.finish();
+    });
+
+    testWidgets('goes on if it is paused', (tester) async {
+      final app = await pumpButton(tester);
+      await app.tap(button);
+      await app.wait(1000);
+      app.player.pause();
+      await app.wait();
+      final player = app.players.created.single;
+      player.calls.clear();
+      await app.tap(button);
+      expect(player.calls, ['play']);
+      await app.finish();
+    });
+
+    testWidgets('opens it again if it has failed', (tester) async {
+      final app = await pumpButton(tester);
+      (app.player.player as FakePlayer).alive.clear();
+      await app.tap(button);
+      await app.wait(6000);
+      final state = app.container.read(playerControllerProvider);
+      expect(state.error, isNotNull);
+      await app.tap(button);
+      expect(app.opened, ['2.ts', '2.ts']);
+      await app.finish();
+    });
+
+    testWidgets('never opens it here while casting', (tester) async {
+      final app = await pumpButton(tester, isCasting: true);
+      await app.tap(button);
+      expect(app.cast.titles, [_news.name]);
+      await app.tap(button);
+      expect(app.cast.titles, [_news.name], reason: 'it is on the TV');
+      app.cast.fail(CastFailure.noConnection);
+      await app.tap(button);
+      expect(app.cast.titles, [_news.name, _news.name]);
+      expect(app.opened, isEmpty);
+    });
+
+    testWidgets('goes to a TV that has connected since', (tester) async {
+      final app = await pumpButton(tester);
+      await app.tap(button);
+      app.player.pause();
+      app.cast.start();
+      final player = app.players.created.single;
+      player.calls.clear();
+      await app.tap(button);
+      await app.wait(4000);
+      expect(player.calls, ['stop']);
+      expect(app.cast.titles, [_news.name]);
+    });
+  });
+
   group('while casting', () {
     testWidgets('only what works on the TV can be pressed', (tester) async {
       await pumpPanel(tester, isCasting: true);

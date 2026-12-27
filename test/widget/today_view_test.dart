@@ -5,6 +5,7 @@ import 'package:flowtv/domain/entities/sport_event.dart';
 import 'package:flowtv/l10n/app_localizations.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/event_list_updater.dart';
+import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/providers/today_provider.dart';
 import 'package:flowtv/presentation/providers/watch_controller.dart';
 import 'package:flowtv/presentation/screens/home/today_view.dart';
@@ -75,6 +76,7 @@ Future<ProviderContainer> _pump(
     retry: (_, _) => null,
     overrides: [
       watchControllerProvider.overrideWith(_FakeWatchController.new),
+      playerControllerProvider.overrideWith(OnAirPlayer.new),
       ...overrides,
     ],
   );

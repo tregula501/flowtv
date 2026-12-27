@@ -31,6 +31,7 @@ import 'package:flowtv/presentation/widgets/guide/guide_list.dart';
 import 'package:flowtv/presentation/widgets/today/event_tile.dart';
 import 'package:flowtv/presentation/widgets/today/league_filter.dart';
 import 'package:flowtv/presentation/widgets/today/search_results.dart';
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -1149,6 +1150,91 @@ void main() {
         600: 228,
         2560: 560,
       });
+    });
+
+    testGuide('is not started again by a press on what is on, unless it has '
+        'failed', (tester) async {
+      // A game, a station and a channel of the user all at once.
+      final espn = _espn.copyWith(isFavorite: true);
+      final container = await _pump(
+        tester,
+        const HomeScreen(),
+        channels: [espn, _movies],
+        overrides: _guide,
+      );
+      container.read(currentChannelProvider.notifier).select(espn);
+      final player = container.read(playerControllerProvider.notifier);
+      player.playChannel(espn);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      Future<void> pressAll() async {
+        for (final (group, target) in [
+          (todayFilterKey, find.text('Las Vegas Raiders')),
+          (todayFilterKey, find.text('ESPN')),
+          (guideFilterKey, find.text('Bowl game')),
+          (guideFilterKey, find.text('ESPN')),
+          ('US Sports', find.byType(ChannelTile)),
+        ]) {
+          container.read(selectedGroupProvider.notifier).select(group);
+          await tester.pump();
+          await tester.pump();
+          await tester.tap(target);
+          await tester.pump(kDoubleTapTimeout);
+        }
+        await _search(tester, 'espn');
+        await tester.tap(find.byType(ChannelTile));
+        await tester.pump(kDoubleTapTimeout);
+        container.read(channelSearchQueryProvider.notifier).clear();
+        await tester.pump();
+      }
+
+      await pressAll();
+      expect(container.read(playerControllerProvider).isBuffering, isTrue,
+          reason: 'still loading');
+      expect(_watched(container), isEmpty);
+
+      await tester.pump(const Duration(seconds: 5));
+      expect(container.read(playerControllerProvider).error, isNotNull);
+      await pressAll();
+      expect(_watched(container), List.filled(6, espn.id));
+      player.stop();
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('says in picture-in-picture that it is loading, or why it is '
+        'not playing', (tester) async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('window_manager'),
+        (call) async => switch (call.method) {
+          'getBounds' => {'x': 0.0, 'y': 0.0, 'width': 1280.0, 'height': 800.0},
+          'isAlwaysOnTop' => false,
+          _ => null,
+        },
+      );
+      final container = await _pump(tester, const HomeScreen());
+      final channel = _raiders.feeds.last.channel;
+      container.read(currentChannelProvider.notifier).select(channel);
+      final player = container.read(playerControllerProvider.notifier);
+      await player.setPiPMode(true);
+      tester.view.physicalSize = const Size(400, 250);
+      player.playChannel(channel);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('This channel is not sending anything right now.'),
+          findsOneWidget);
+      expect(find.text('Retry').hitTestable(), findsOneWidget);
+      expect(find.textContaining('example.com'), findsNothing);
+      await tester.tap(find.byTooltip('Exit PiP (double-click)'));
+      tester.view.physicalSize = _pc;
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(container.read(playerControllerProvider).isPiPMode, isFalse);
+      player.stop();
+      await tester.pump(const Duration(seconds: 1));
     });
 
     testWidgets('leaves fullscreen when there is no picture any more',

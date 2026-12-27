@@ -11,7 +11,6 @@ import '../../domain/entities/sport_event.dart';
 import '../../l10n/app_localizations.dart';
 import '../providers/channel_provider.dart';
 import '../providers/today_provider.dart';
-import '../providers/watch_controller.dart';
 import 'channel_letter_avatar.dart';
 import 'common/app_error_view.dart';
 import 'common/entrance.dart';
@@ -19,6 +18,7 @@ import 'common/skeleton.dart';
 import 'today/event_card.dart' show pageClicksProvider;
 import 'today/event_labels.dart';
 import 'today/event_tile.dart';
+import 'today/feed_bar.dart' show openChannel;
 import 'today/your_channels.dart' show programDetail;
 
 /// [channels] with the [idle] ones, see [idleChannelIdsProvider], behind all
@@ -126,8 +126,7 @@ class ChannelGrid extends ConsumerWidget {
           channel: channel,
           isPlaying: channel.id == currentId,
           onAir: onAir,
-          onTap: () => press(
-              () => ref.read(watchControllerProvider).watch(channel)),
+          onTap: () => press(() => openChannel(ref, channel)),
           onFavoriteToggle: () => press(() =>
               ref.read(channelManagerProvider).toggleFavorite(channel.id)),
         );

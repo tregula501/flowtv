@@ -10,11 +10,11 @@ import '../../../domain/services/event_schedule.dart' show channelLabel;
 import '../../../l10n/app_localizations.dart';
 import '../../providers/channel_provider.dart';
 import '../../providers/today_provider.dart';
-import '../../providers/watch_controller.dart';
 import '../channel_letter_avatar.dart';
 import 'event_card.dart';
 import 'event_labels.dart';
 import 'event_tile.dart';
+import 'feed_bar.dart' show openChannel;
 
 /// The user's channels under their heading, with what is on. Nothing at all if
 /// there are none.
@@ -101,7 +101,7 @@ class _ChannelCard extends ConsumerWidget {
     return Pressable(
       onTap: () {
         if (!ref.read(pageClicksProvider).accepts()) return;
-        ref.read(watchControllerProvider).watch(channel);
+        openChannel(ref, channel);
       },
       isSelected: isPlaying ? true : null,
       color: isPlaying ? colors.selected : colors.card,

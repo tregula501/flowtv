@@ -346,6 +346,8 @@
   "@timeRange": {"placeholders": {"start": {"type": "String"}, "end": {"type": "String"}}},
   "watchChannel": "Watch {name}",
   "@watchChannel": {"placeholders": {"name": {"type": "String"}}},
+  "watchChannelNow": "Watch {name} now",
+  "@watchChannelNow": {"placeholders": {"name": {"type": "String"}}},
   "stationChannels": "Channels with this program",
   "earlier": "Earlier",
   "later": "Later",

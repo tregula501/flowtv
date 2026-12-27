@@ -6,14 +6,16 @@ import '../../../core/themes/flow_colors.dart';
 import '../../../data/datasources/local/drift/app_database.dart' show Channel;
 import '../../../domain/entities/guide.dart';
 import '../../../l10n/app_localizations.dart';
+import '../../providers/cast_provider.dart';
 import '../../providers/channel_provider.dart';
+import '../../providers/player_provider.dart';
 import '../../providers/today_provider.dart';
-import '../../providers/watch_controller.dart';
 import '../channel_grid.dart' show iconButtonStyle;
 import '../common/press_shield.dart';
 import '../today/event_card.dart' show cardLineHeight, pageClicksProvider;
 import '../today/event_labels.dart';
 import '../today/event_tile.dart' show spacePresses;
+import '../today/feed_bar.dart' show openChannel;
 import '../today/your_channels.dart' show ChannelLogo;
 import 'guide_actions.dart';
 import 'guide_toolbar.dart' show guideButtonStyle;
@@ -77,6 +79,14 @@ class _Details extends ConsumerWidget {
       height: cardLineHeight,
     );
     final hasChoice = station.channels.length > 1;
+    final isSelected = ref.watch(currentChannelProvider.select((current) =>
+        station.channels.any((channel) => channel.id == current?.id)));
+    final isWorking =
+        ref.watch(castControllerProvider.select((s) => s.isCasting))
+            ? ref.watch(castControllerProvider.select((s) => s.failure == null))
+            : ref.watch(playerControllerProvider
+                .select((s) => s.isActive && s.error == null));
+    final isPlaying = isSelected && isWorking;
 
     // Close first: on a phone the player takes the place of the page.
     void watch(VoidCallback start) {
@@ -197,7 +207,7 @@ class _Details extends ConsumerWidget {
                                 _ChannelButton(
                                   channel: channel,
                                   onPressed: () =>
-                                      watch(() => _open(ref, channel)),
+                                      watch(() => openChannel(ref, channel)),
                                 ),
                             ],
                           ),
@@ -214,7 +224,9 @@ class _Details extends ConsumerWidget {
             child: FilledButton.icon(
               icon: const Icon(Icons.play_arrow),
               label: Text(
-                l10n.watchChannel(station.name),
+                isPlaying
+                    ? l10n.eventPlaying
+                    : l10n.watchChannelNow(station.name),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -228,7 +240,9 @@ class _Details extends ConsumerWidget {
                       : null,
                 ),
               ),
-              onPressed: () => watch(() => openStation(ref, station)),
+              onPressed: isPlaying
+                  ? null
+                  : () => watch(() => openStation(ref, station)),
             ),
           ),
         ],
@@ -249,11 +263,6 @@ class _Details extends ConsumerWidget {
         timeLabel(context, entry.end),
       ),
     ].join(', ');
-  }
-
-  void _open(WidgetRef ref, Channel channel) {
-    if (channel.id == ref.read(currentChannelProvider)?.id) return;
-    ref.read(watchControllerProvider).watch(channel);
   }
 }
 

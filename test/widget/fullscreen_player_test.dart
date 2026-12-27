@@ -483,6 +483,26 @@ void main() {
       await finish(tester, controller);
     });
 
+    testWidgets('does not open again what is on, unless it has failed',
+        (tester) async {
+      final controller = await pumpFullscreen(tester);
+      final player = controller.player as FakePlayer..alive.clear();
+      await openList(tester);
+      await tester.tap(inPanel(find.text('Recent')));
+      await tester.pump();
+      for (var i = 0; i < 3; i++) {
+        await tester.tap(inPanel(find.text('City News')));
+        await wait(tester, 400);
+      }
+      expect(player.opened, ['3.ts']);
+      await wait(tester, 5000);
+      expect(container.read(playerControllerProvider).error, isNotNull);
+      await tester.tap(inPanel(find.text('City News')));
+      await wait(tester, 400);
+      expect(player.opened, ['3.ts', '3.ts']);
+      await finish(tester, controller);
+    });
+
     testWidgets('controls hide without it, but not while it is used',
         (tester) async {
       final controller = await pumpFullscreen(tester);

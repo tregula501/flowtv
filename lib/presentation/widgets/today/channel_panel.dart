@@ -13,7 +13,6 @@ import '../../../l10n/app_localizations.dart';
 import '../../providers/channel_panel_provider.dart';
 import '../../providers/channel_provider.dart';
 import '../../providers/today_provider.dart';
-import '../../providers/watch_controller.dart';
 import '../video_player_controls.dart' show PlayerButtonTheme;
 import 'event_tile.dart';
 import 'feed_bar.dart';
@@ -268,13 +267,12 @@ class _ChannelPanelState extends ConsumerState<ChannelPanel> {
 
   Key _keyOf(_Entry entry) => ValueKey(entry.event?.id ?? entry.channel.id);
 
-  /// Play the channel of [entry], unless it or its event is on already.
+  /// Play the channel of [entry], or stay on the feed of its event that is on.
   void _watch(_Entry entry) {
     final (:event, :channel) = entry;
-    final isOn = event == null
-        ? channel.id == ref.read(currentChannelProvider)?.id
-        : event.id == ref.read(currentEventProvider)?.id;
-    if (!isOn) ref.read(watchControllerProvider).watch(channel);
+    final isOn =
+        event != null && event.id == ref.read(currentEventProvider)?.id;
+    openChannel(ref, isOn ? ref.read(currentChannelProvider)! : channel);
   }
 }
 
