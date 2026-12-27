@@ -83,7 +83,10 @@ class _AnchoredListState extends ConsumerState<AnchoredList> {
       final offset = _place.offset;
       _place.follow(layout, viewport: constraints.maxHeight);
       if (_place.offset != offset) {
-        position?.correctBy(_place.offset - position.pixels);
+        position
+          ?..correctBy(_place.offset - position.pixels)
+          // Or the list is not laid out again if only its items are others.
+          ..notifyListeners();
       }
     }
     if (known != null) return known;

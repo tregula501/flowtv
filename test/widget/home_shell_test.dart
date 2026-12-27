@@ -1383,6 +1383,58 @@ void main() {
       expect(topOf(first.channel.id - 1000), moreOrLessEquals(first.top));
     });
 
+    testWidgets('and when channels above it are gone', (tester) async {
+      var channels = [
+        for (var i = 0; i < 200; i++) listedChannel(i + 1000, 'Channel $i'),
+      ];
+      final container = await _pump(
+        tester,
+        const HomeScreen(),
+        channels: channels,
+        events: [],
+        overrides: [arrangedChannelsProvider.overrideWith((ref) => channels)],
+      );
+      container.read(selectedGroupProvider.notifier).select(null);
+      await tester.pump();
+      final list = tester
+          .state<ScrollableState>(find.descendant(
+            of: find.byType(ChannelGrid),
+            matching: find.byType(Scrollable),
+          ))
+          .position;
+      double topOf(int id) => tester
+          .getTopLeft(find.byWidgetPredicate(
+              (w) => w is ChannelTile && w.channel.id == id))
+          .dy;
+      Future<void> loseTen() async {
+        final before = list.pixels;
+        channels = channels.sublist(10);
+        container.invalidate(arrangedChannelsProvider);
+        await tester.pump();
+        expect(list.pixels, isNot(moreOrLessEquals(before)));
+      }
+
+      list.jumpTo(2900);
+      await tester.pump();
+      final top = topOf(1108);
+      await tester.tap(find.text('Channel 108'));
+      await tester.pump();
+      expect(topOf(1108), moreOrLessEquals(top));
+      await loseTen();
+      expect(topOf(1108), moreOrLessEquals(top));
+      // What can be seen is what is going to be scrolled.
+      list.jumpTo(list.pixels + 1);
+      await tester.pump();
+      expect(topOf(1108), moreOrLessEquals(top - 1));
+
+      // Now it is the first one in sight.
+      list.jumpTo(list.pixels + 1000);
+      await tester.pump();
+      final first = _firstTile(tester);
+      await loseTen();
+      expect(topOf(first.channel.id), moreOrLessEquals(first.top));
+    });
+
     testWidgets('and when a tablet is turned', (tester) async {
       final container = await _pump(
         tester,
