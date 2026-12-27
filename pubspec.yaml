@@ -55,7 +55,7 @@ dependencies:
   flutter_secure_storage: ^10.0.0
 
   # App version shown on the About page
-  package_info_plus: ^9.0.0
+  package_info_plus: ^10.2.2
 
   # Screen wake lock during playback
   wakelock_plus: ^1.5.2
