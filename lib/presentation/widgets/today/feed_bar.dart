@@ -18,7 +18,10 @@ import '../video_player_controls.dart' show MenuChoice, PlayerButtonTheme;
 /// Watch [channel]. If it is on already it is left alone, as opening it again
 /// would only interrupt it, unless it has failed or was paused.
 void openChannel(WidgetRef ref, Channel channel) {
-  final isLoaded = ref.read(currentChannelProvider)?.id == channel.id &&
+  final isCurrent = ref.read(currentChannelProvider)?.id == channel.id;
+  // The provider is still closing the connection of the TV.
+  if (isCurrent && ref.read(watchControllerProvider).isBringingBack) return;
+  final isLoaded = isCurrent &&
       // The watch controller knows itself what to do about a TV.
       !ref.read(castControllerProvider).isConnected &&
       ref.read(playerControllerProvider).error == null &&

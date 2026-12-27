@@ -49,6 +49,9 @@ class _FakeWatchController extends Fake implements WatchController {
   final List<int> watched = [];
 
   @override
+  bool get isBringingBack => false;
+
+  @override
   Future<void> watch(Channel channel) async {
     watched.add(channel.id);
     _ref.read(currentChannelProvider.notifier).select(channel);

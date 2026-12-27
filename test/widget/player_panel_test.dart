@@ -11,6 +11,7 @@ import 'package:flowtv/presentation/providers/channel_panel_provider.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/providers/today_provider.dart';
+import 'package:flowtv/presentation/providers/watch_controller.dart';
 import 'package:flowtv/presentation/screens/player/fullscreen_player_screen.dart';
 import 'package:flowtv/presentation/screens/player/mobile_player_screen.dart';
 import 'package:flowtv/presentation/screens/player/player_screen.dart';
@@ -117,6 +118,10 @@ class _Cast extends CastControllerNotifier {
       state = state.copyWith(sessionState: _session(failure: failure));
 
   @override
+  Future<void> disconnect() async =>
+      state = state.copyWith(sessionState: const CastSessionState());
+
+  @override
   Future<void> releaseStream() async {}
 
   @override
@@ -182,7 +187,8 @@ class _App {
   int? get currentId => container.read(currentChannelProvider)?.id;
 
   /// The ids of the channels that were opened on this device.
-  List<String> get opened => players.created.single.opened;
+  List<String> get opened =>
+      [for (final player in players.created) ...player.opened];
 
   Future<void> wait([int ms = 600]) async {
     for (var i = 0; i < ms; i += 50) {
@@ -802,6 +808,25 @@ void main() {
       await app.tap(button);
       expect(app.cast.titles, [_news.name, _news.name]);
       expect(app.opened, isEmpty);
+    });
+
+    testWidgets('leaves it to open by itself after a cast', (tester) async {
+      final app = await pumpButton(tester, isCasting: true);
+      app.container.read(watchControllerProvider).bringBack();
+      await app.wait(300);
+      await app.tap(button);
+      await app.wait(1000);
+      expect(app.opened, isEmpty,
+          reason: 'the provider needs 2 s to notice that the TV is gone');
+      (app.player.player as FakePlayer).alive.clear();
+      await app.wait(300);
+      expect(app.opened, ['2.ts']);
+
+      // From then on it is a channel like any other.
+      await app.wait(6000);
+      await app.tap(button);
+      expect(app.opened, ['2.ts', '2.ts']);
+      await app.finish();
     });
 
     testWidgets('goes to a TV that has connected since', (tester) async {
