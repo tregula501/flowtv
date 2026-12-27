@@ -30,9 +30,8 @@ class ChannelCategory {
   final League? league;
 }
 
-/// The categories in the order to show them: first those with events today, by
-/// league, then the others as the playlist has them.
-final channelCategoriesProvider = Provider<List<ChannelCategory>>((ref) {
+/// The categories as the playlist has them.
+final _listedCategoriesProvider = Provider<List<ChannelCategory>>((ref) {
   final channels = ref.watch(channelsProvider).value ?? const <Channel>[];
   final eventsByChannel = ref.watch(eventsByChannelProvider);
   final idle = ref.watch(idleChannelIdsProvider);
@@ -45,7 +44,7 @@ final channelCategoriesProvider = Provider<List<ChannelCategory>>((ref) {
   // Keeps the order in which the categories first appear.
   final byGroup =
       channels.groupListsBy((channel) => channel.group ?? 'Uncategorized');
-  final categories = [
+  return [
     for (final MapEntry(key: name, value: channels) in byGroup.entries)
       ChannelCategory(
         name,
@@ -57,7 +56,17 @@ final channelCategoriesProvider = Provider<List<ChannelCategory>>((ref) {
         league: _leagueOf(channels, eventsByChannel, idle),
       ),
   ];
+});
 
+/// The names of the categories: first those with events today, by league, then
+/// the others as the playlist has them.
+///
+/// Decided once for each download and each day. A category that moves when one of
+/// its events ends would do so under somebody's finger.
+final _categoryOrderProvider = Provider<List<String>>((ref) {
+  if (ref.watch(eventSourceProvider) == null) return const [];
+
+  final categories = ref.read(_listedCategoriesProvider);
   final withEvents = [
     for (final category in categories)
       if (category.eventsToday > 0) category,
@@ -69,10 +78,21 @@ final channelCategoriesProvider = Provider<List<ChannelCategory>>((ref) {
     return byLeague != 0 ? byLeague : b.eventsToday.compareTo(a.eventsToday);
   });
   return [
-    ...withEvents,
+    for (final category in withEvents) category.name,
     for (final category in categories)
-      if (category.eventsToday == 0) category,
+      if (category.eventsToday == 0) category.name,
   ];
+});
+
+/// The categories in the order to show them. New ones come last.
+final channelCategoriesProvider = Provider<List<ChannelCategory>>((ref) {
+  final places = {
+    for (final (place, name) in ref.watch(_categoryOrderProvider).indexed)
+      name: place,
+  };
+  return ref
+      .watch(_listedCategoriesProvider)
+      .sortedBy<num>((category) => places[category.name] ?? places.length);
 });
 
 /// The league that most of the event channels among [channels] belong to. Null
