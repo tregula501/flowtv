@@ -23,6 +23,7 @@ class Playlists extends Table {
   TextColumn get epgUrl => text().nullable()();
   TextColumn get type => textEnum<PlaylistType>()();
   DateTimeColumn get lastRefresh => dateTime().nullable()();
+  DateTimeColumn get epgUpdatedAt => dateTime().nullable()();
   IntColumn get channelCount => integer().withDefault(const Constant(0))();
   BoolColumn get isActive => boolean().withDefault(const Constant(false))();
   DateTimeColumn get createdAt => dateTime()();
@@ -147,7 +148,25 @@ class AppDatabase extends _$AppDatabase {
 
   // Bump this when you change the schema. Add a migration step below.
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
+
+  /// Add [column] unless an earlier start already did.
+  ///
+  /// An older version of the app opens a newer database without complaint, but
+  /// sets its version back. The next start of the new version then repeats the
+  /// migration, and adding a column twice is an error the user cannot get past.
+  Future<void> _addColumnIfMissing(
+    Migrator m,
+    TableInfo<Table, dynamic> table,
+    GeneratedColumn<Object> column,
+  ) async {
+    final existing = await customSelect(
+      'SELECT name FROM pragma_table_info(?)',
+      variables: [Variable.withString(table.actualTableName)],
+    ).get();
+    if (existing.any((row) => row.read<String>('name') == column.name)) return;
+    await m.addColumn(table, column);
+  }
 
   @override
   MigrationStrategy get migration {
@@ -229,10 +248,15 @@ class AppDatabase extends _$AppDatabase {
         }
         if (from < 6) {
           // v5 -> v6: Add refreshPlaylistsOnLaunch toggle (default true).
-          await m.addColumn(
+          await _addColumnIfMissing(
+            m,
             appSettingsTable,
             appSettingsTable.refreshPlaylistsOnLaunch,
           );
+        }
+        if (from < 7) {
+          // v6 -> v7: Remember when the guide of a playlist was last fetched.
+          await _addColumnIfMissing(m, playlists, playlists.epgUpdatedAt);
         }
       },
     );

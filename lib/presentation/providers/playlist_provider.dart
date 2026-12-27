@@ -5,6 +5,8 @@ import '../../data/datasources/local/database_service.dart';
 import '../../data/datasources/local/drift/app_database.dart';
 import '../../data/datasources/remote/m3u_parser.dart';
 import '../../data/datasources/remote/xtream_api_client.dart';
+import '../../data/repositories/channel_repository.dart';
+import '../../core/errors/exceptions.dart';
 import '../../core/utils/logger.dart';
 import '../../core/utils/secure_storage.dart';
 import 'epg_provider.dart' show ProgressState;
@@ -64,10 +66,19 @@ final playlistManagerProvider = Provider<PlaylistManager>((ref) {
 
 /// "Refresh playlists on launch" toggle — persists to AppSettings.
 class RefreshPlaylistsOnLaunchNotifier extends Notifier<bool> {
+  late Future<void> _loading;
+
   @override
   bool build() {
-    _loadFromDatabase();
+    _loading = _loadFromDatabase();
     return true; // default ON until DB value loads
+  }
+
+  /// The user's setting. [state] is only the default until it has been read,
+  /// so anything that acts on it at startup has to wait for this.
+  Future<bool> get saved async {
+    await _loading;
+    return state;
   }
 
   Future<void> _loadFromDatabase() async {
@@ -112,10 +123,18 @@ final refreshPlaylistsOnLaunchProvider =
 
 /// Playlist refresh TTL in hours (default 24) — backed by AppSettings.
 class PlaylistRefreshHoursNotifier extends Notifier<int> {
+  late Future<void> _loading;
+
   @override
   int build() {
-    _loadFromDatabase();
+    _loading = _loadFromDatabase();
     return 24; // default until DB value loads
+  }
+
+  /// The user's setting, see [RefreshPlaylistsOnLaunchNotifier.saved].
+  Future<int> get saved async {
+    await _loading;
+    return state;
   }
 
   Future<void> _loadFromDatabase() async {
@@ -147,6 +166,70 @@ class PlaylistManager {
 
   AppDatabase get _db => DatabaseService.instance;
 
+  static List<ProviderChannel> _fromM3u(M3uParseResult result) => [
+        for (final c in result.channels)
+          (
+            name: c.name,
+            streamUrl: c.streamUrl,
+            logoUrl: c.logoUrl,
+            epgId: c.epgId,
+            group: c.group,
+            channelNumber: c.channelNumber,
+          ),
+      ];
+
+  /// Log in and list the live channels of an Xtream server.
+  Future<List<ProviderChannel>> _loadXtreamChannels(
+    XtreamApiClient client,
+    PlaylistProgressCallback? onProgress,
+  ) async {
+    await client.authenticate();
+
+    onProgress?.call(10, 100, 'Loading categories...');
+    _updateProgress(10, 100, 'Loading categories...');
+    final categories = await client.getLiveCategories();
+    final categoryMap = {for (var c in categories) c.id: c.name};
+
+    onProgress?.call(20, 100, 'Loading channels...');
+    _updateProgress(20, 100, 'Loading channels...');
+    return [
+      for (final c in await client.getLiveStreams())
+        (
+          name: c.name,
+          streamUrl: client.getLiveStreamUrl(c.id),
+          logoUrl: c.streamIcon.isNotEmpty ? c.streamIcon : null,
+          epgId: c.epgChannelId.isNotEmpty ? c.epgChannelId : null,
+          group: categoryMap[c.categoryId],
+          channelNumber: c.channelNumber,
+        ),
+    ];
+  }
+
+  Future<bool> _storeChannels(
+    int playlistId,
+    List<ProviderChannel> channels,
+    PlaylistProgressCallback? onProgress,
+  ) {
+    return ChannelRepository(_db).syncChannels(
+      playlistId,
+      channels,
+      onProgress: (processed) {
+        onProgress?.call(processed, channels.length, 'Updating channels...');
+        _updateProgress(processed, channels.length, 'Updating channels...');
+      },
+    );
+  }
+
+  /// A provider that answers with nothing has a problem (an expired account, a
+  /// broken export). Taking that literally would delete the whole playlist.
+  static void _rejectEmpty(List<ProviderChannel> channels) {
+    if (channels.isEmpty) {
+      throw const PlaylistParseException(
+        'The provider returned no channels. Your existing channels were kept.',
+      );
+    }
+  }
+
   void _updateProgress(int current, int total, String phase) {
     _ref.read(playlistProgressProvider.notifier).updateProgress(current, total, phase);
   }
@@ -167,8 +250,11 @@ class PlaylistManager {
       AppLogger.info('Parsing playlist: $name');
       final result = await _parser.parseFromUrl(url);
 
-      final channels = result.channels;
+      final channels = _fromM3u(result);
       final total = channels.length;
+      if (total == 0) {
+        throw const PlaylistParseException('No channels found in this playlist');
+      }
 
       onProgress?.call(0, total, 'Preparing database...');
       _updateProgress(0, total, 'Preparing database...');
@@ -189,44 +275,16 @@ class PlaylistManager {
             createdAt: DateTime.now(),
             epgUrl: Value(epgUrl ?? result.epgUrl),
             isActive: Value(isActive),
-            channelCount: Value(channels.length),
+            channelCount: Value(total),
             lastRefresh: Value(DateTime.now()),
           ),
         );
 
-        // Batch insert channels in chunks
-        const batchSize = 500;
-        int processed = 0;
-
-        for (int i = 0; i < channels.length; i += batchSize) {
-          final end = (i + batchSize > channels.length) ? channels.length : i + batchSize;
-          final chunk = channels.sublist(i, end);
-
-          await _db.batch((batch) {
-            for (final c in chunk) {
-              batch.insert(
-                _db.channels,
-                ChannelsCompanion.insert(
-                  playlistId: playlistId,
-                  name: c.name,
-                  streamUrl: c.streamUrl,
-                  logoUrl: Value(c.logoUrl),
-                  epgId: Value(c.epgId),
-                  group: Value(c.group),
-                  channelNumber: Value(c.channelNumber),
-                ),
-              );
-            }
-          });
-
-          processed = end;
-          onProgress?.call(processed, total, 'Adding channels...');
-          _updateProgress(processed, total, 'Adding channels...');
-        }
+        await _storeChannels(playlistId, channels, onProgress);
       });
 
       final playlist = await (_db.select(_db.playlists)..where((t) => t.id.equals(playlistId))).getSingle();
-      AppLogger.info('Added playlist with $total channels using batch inserts');
+      AppLogger.info('Added playlist with $total channels');
       return playlist;
     } finally {
       _ref.read(playlistProgressProvider.notifier).stopLoading();
@@ -254,19 +312,8 @@ class PlaylistManager {
     try {
     // Authenticate
     AppLogger.info('Authenticating with Xtream server: $serverUrl');
-    await client.authenticate();
-
-    // Get categories for group mapping
-    onProgress?.call(10, 100, 'Loading categories...');
-    _updateProgress(10, 100, 'Loading categories...');
-    final categories = await client.getLiveCategories();
-    final categoryMap = {for (var c in categories) c.id: c.name};
-
-    // Get channels
-    onProgress?.call(20, 100, 'Loading channels...');
-    _updateProgress(20, 100, 'Loading channels...');
-    final xtreamChannels = await client.getLiveStreams();
-    final total = xtreamChannels.length;
+    final channels = await _loadXtreamChannels(client, onProgress);
+    final total = channels.length;
 
     if (total == 0) {
       throw Exception('No channels found on this server');
@@ -295,38 +342,7 @@ class PlaylistManager {
         ),
       );
 
-      // Batch insert channels in chunks
-      const batchSize = 500;
-      int processed = 0;
-
-      for (int i = 0; i < xtreamChannels.length; i += batchSize) {
-        final end = (i + batchSize > xtreamChannels.length) ? xtreamChannels.length : i + batchSize;
-        final chunk = xtreamChannels.sublist(i, end);
-
-        await _db.batch((batch) {
-          for (final c in chunk) {
-            final streamUrl = client.getLiveStreamUrl(c.id);
-            final group = categoryMap[c.categoryId];
-
-            batch.insert(
-              _db.channels,
-              ChannelsCompanion.insert(
-                playlistId: playlistId,
-                name: c.name,
-                streamUrl: streamUrl,
-                logoUrl: Value(c.streamIcon.isNotEmpty ? c.streamIcon : null),
-                epgId: Value(c.epgChannelId.isNotEmpty ? c.epgChannelId : null),
-                group: Value(group),
-                channelNumber: Value(c.channelNumber),
-              ),
-            );
-          }
-        });
-
-        processed = end;
-        onProgress?.call(processed, total, 'Adding channels...');
-        _updateProgress(processed, total, 'Adding channels...');
-      }
+      await _storeChannels(playlistId, channels, onProgress);
     });
 
     // Store credentials in encrypted secure storage (outside transaction, separate storage)
@@ -348,10 +364,17 @@ class PlaylistManager {
     String? url,
     String? epgUrl,
   }) async {
+    final playlist = await (_db.select(_db.playlists)
+          ..where((t) => t.id.equals(playlistId)))
+        .getSingleOrNull();
+    final isNewGuide = epgUrl != null && epgUrl != playlist?.epgUrl;
+
     final updates = PlaylistsCompanion(
       name: name != null ? Value(name) : const Value.absent(),
       url: url != null ? Value(url) : const Value.absent(),
       epgUrl: epgUrl != null ? Value(epgUrl) : const Value.absent(),
+      // The time belongs to the old guide.
+      epgUpdatedAt: isNewGuide ? const Value(null) : const Value.absent(),
     );
 
     await (_db.update(_db.playlists)..where((t) => t.id.equals(playlistId)))
@@ -375,23 +398,16 @@ class PlaylistManager {
   /// Delete a playlist and all its related data (channels, favorites, recordings)
   Future<void> deletePlaylist(int playlistId) async {
     await _db.transaction(() async {
-      // Get channel IDs for this playlist to clean up favorites/recordings
-      final channelIds = await (_db.select(_db.channels)
+      // Children first: they reference the channels
+      await (_db.delete(_db.favorites)
             ..where((t) => t.playlistId.equals(playlistId)))
-          .map((c) => c.id)
-          .get();
-
-      if (channelIds.isNotEmpty) {
-        // Delete favorites referencing these channels
-        await (_db.delete(_db.favorites)
-              ..where((t) => t.playlistId.equals(playlistId)))
-            .go();
-
-        // Delete recordings referencing these channels
-        await (_db.delete(_db.recordings)
-              ..where((t) => t.channelId.isIn(channelIds)))
-            .go();
-      }
+          .go();
+      final channelIds = _db.selectOnly(_db.channels)
+        ..addColumns([_db.channels.id])
+        ..where(_db.channels.playlistId.equals(playlistId));
+      await (_db.delete(_db.recordings)
+            ..where((t) => t.channelId.isInQuery(channelIds)))
+          .go();
 
       // Delete channels
       await (_db.delete(_db.channels)..where((t) => t.playlistId.equals(playlistId))).go();
@@ -486,105 +502,18 @@ class PlaylistManager {
       _updateProgress(0, 100, 'Downloading playlist...');
       final result = await _parser.parseFromUrl(playlist.url);
 
-      final channels = result.channels;
+      final channels = _fromM3u(result);
       final total = channels.length;
-
-      onProgress?.call(0, total, 'Clearing old channels...');
-      _updateProgress(0, total, 'Clearing old channels...');
+      _rejectEmpty(channels);
 
       await _db.transaction(() async {
-        // Save favorite channel identifiers before deleting
-        final oldFavoriteChannelIds = await (_db.select(_db.favorites)
-              ..where((t) => t.playlistId.equals(playlist.id)))
-            .map((f) => f.channelId)
-            .get();
-
-        // Map favorite channel IDs to (name, streamUrl) for re-matching
-        final Set<String> favoriteKeys = {};
-        if (oldFavoriteChannelIds.isNotEmpty) {
-          final oldFavChannels = await (_db.select(_db.channels)
-                ..where((t) => t.id.isIn(oldFavoriteChannelIds)))
-              .get();
-          for (final ch in oldFavChannels) {
-            favoriteKeys.add('${ch.name}\n${ch.streamUrl}');
-          }
-        }
-
-        // Clean up FK-dependent rows before deleting channels
-        final oldChannelIds = await (_db.select(_db.channels)
-              ..where((t) => t.playlistId.equals(playlist.id)))
-            .map((c) => c.id)
-            .get();
-        if (oldChannelIds.isNotEmpty) {
-          // Delete favorites (will be re-created below)
-          await (_db.delete(_db.favorites)
-                ..where((t) => t.channelId.isIn(oldChannelIds)))
-              .go();
-          // Delete recordings (cannot preserve — channel IDs change)
-          await (_db.delete(_db.recordings)
-                ..where((t) => t.channelId.isIn(oldChannelIds)))
-              .go();
-        }
-
-        // Delete old channels
-        await (_db.delete(_db.channels)..where((t) => t.playlistId.equals(playlist.id))).go();
-
-        // Batch insert new channels
-        const batchSize = 500;
-        int processed = 0;
-
-        for (int i = 0; i < channels.length; i += batchSize) {
-          final end = (i + batchSize > channels.length) ? channels.length : i + batchSize;
-          final chunk = channels.sublist(i, end);
-
-          await _db.batch((batch) {
-            for (final c in chunk) {
-              batch.insert(
-                _db.channels,
-                ChannelsCompanion.insert(
-                  playlistId: playlist.id,
-                  name: c.name,
-                  streamUrl: c.streamUrl,
-                  logoUrl: Value(c.logoUrl),
-                  epgId: Value(c.epgId),
-                  group: Value(c.group),
-                  channelNumber: Value(c.channelNumber),
-                ),
-              );
-            }
-          });
-
-          processed = end;
-          onProgress?.call(processed, total, 'Adding channels...');
-          _updateProgress(processed, total, 'Adding channels...');
-        }
-
-        // Restore favorites by matching name+streamUrl
-        if (favoriteKeys.isNotEmpty) {
-          final newChannels = await (_db.select(_db.channels)
-                ..where((t) => t.playlistId.equals(playlist.id)))
-              .get();
-          await _db.batch((batch) {
-            for (final ch in newChannels) {
-              if (favoriteKeys.contains('${ch.name}\n${ch.streamUrl}')) {
-                batch.insert(
-                  _db.favorites,
-                  FavoritesCompanion.insert(
-                    channelId: ch.id,
-                    playlistId: playlist.id,
-                    addedAt: DateTime.now(),
-                  ),
-                );
-              }
-            }
-          });
-        }
-
-        // Update playlist
+        final needsGuide = await _storeChannels(playlist.id, channels, onProgress);
         await (_db.update(_db.playlists)..where((t) => t.id.equals(playlist.id)))
             .write(PlaylistsCompanion(
           channelCount: Value(total),
           lastRefresh: Value(DateTime.now()),
+          // The guide holds only what the channels asked for at the time.
+          epgUpdatedAt: needsGuide ? const Value(null) : const Value.absent(),
           epgUrl: result.epgUrl != null && playlist.epgUrl == null ? Value(result.epgUrl) : const Value.absent(),
         ),);
       });
@@ -622,118 +551,17 @@ class PlaylistManager {
     );
 
     try {
-    // Authenticate
-    await client.authenticate();
-
-    // Get categories for group mapping
-    onProgress?.call(10, 100, 'Loading categories...');
-    _updateProgress(10, 100, 'Loading categories...');
-    final categories = await client.getLiveCategories();
-    final categoryMap = {for (var c in categories) c.id: c.name};
-
-    // Get channels
-    onProgress?.call(20, 100, 'Loading channels...');
-    _updateProgress(20, 100, 'Loading channels...');
-    final xtreamChannels = await client.getLiveStreams();
-    final total = xtreamChannels.length;
-
-    onProgress?.call(0, total, 'Clearing old channels...');
-    _updateProgress(0, total, 'Clearing old channels...');
+    final channels = await _loadXtreamChannels(client, onProgress);
+    final total = channels.length;
+    _rejectEmpty(channels);
 
     await _db.transaction(() async {
-      // Save favorite channel identifiers before deleting
-      final oldFavoriteChannelIds = await (_db.select(_db.favorites)
-            ..where((t) => t.playlistId.equals(playlist.id)))
-          .map((f) => f.channelId)
-          .get();
-
-      // Map favorite channel IDs to (name, streamUrl) for re-matching
-      final Set<String> favoriteKeys = {};
-      if (oldFavoriteChannelIds.isNotEmpty) {
-        final oldFavChannels = await (_db.select(_db.channels)
-              ..where((t) => t.id.isIn(oldFavoriteChannelIds)))
-            .get();
-        for (final ch in oldFavChannels) {
-          favoriteKeys.add('${ch.name}\n${ch.streamUrl}');
-        }
-      }
-
-      // Clean up FK-dependent rows before deleting channels
-      final oldChannelIds = await (_db.select(_db.channels)
-            ..where((t) => t.playlistId.equals(playlist.id)))
-          .map((c) => c.id)
-          .get();
-      if (oldChannelIds.isNotEmpty) {
-        await (_db.delete(_db.favorites)
-              ..where((t) => t.channelId.isIn(oldChannelIds)))
-            .go();
-        await (_db.delete(_db.recordings)
-              ..where((t) => t.channelId.isIn(oldChannelIds)))
-            .go();
-      }
-
-      // Delete old channels
-      await (_db.delete(_db.channels)..where((t) => t.playlistId.equals(playlist.id))).go();
-
-      // Batch insert new channels
-      const batchSize = 500;
-      int processed = 0;
-
-      for (int i = 0; i < xtreamChannels.length; i += batchSize) {
-        final end = (i + batchSize > xtreamChannels.length) ? xtreamChannels.length : i + batchSize;
-        final chunk = xtreamChannels.sublist(i, end);
-
-        await _db.batch((batch) {
-          for (final c in chunk) {
-            final streamUrl = client.getLiveStreamUrl(c.id);
-            final group = categoryMap[c.categoryId];
-
-            batch.insert(
-              _db.channels,
-              ChannelsCompanion.insert(
-                playlistId: playlist.id,
-                name: c.name,
-                streamUrl: streamUrl,
-                logoUrl: Value(c.streamIcon.isNotEmpty ? c.streamIcon : null),
-                epgId: Value(c.epgChannelId.isNotEmpty ? c.epgChannelId : null),
-                group: Value(group),
-                channelNumber: Value(c.channelNumber),
-              ),
-            );
-          }
-        });
-
-        processed = end;
-        onProgress?.call(processed, total, 'Adding channels...');
-        _updateProgress(processed, total, 'Adding channels...');
-      }
-
-      // Restore favorites by matching name+streamUrl
-      if (favoriteKeys.isNotEmpty) {
-        final newChannels = await (_db.select(_db.channels)
-              ..where((t) => t.playlistId.equals(playlist.id)))
-            .get();
-        await _db.batch((batch) {
-          for (final ch in newChannels) {
-            if (favoriteKeys.contains('${ch.name}\n${ch.streamUrl}')) {
-              batch.insert(
-                _db.favorites,
-                FavoritesCompanion.insert(
-                  channelId: ch.id,
-                  playlistId: playlist.id,
-                  addedAt: DateTime.now(),
-                ),
-              );
-            }
-          }
-        });
-      }
-
-      // Update playlist
+      final needsGuide = await _storeChannels(playlist.id, channels, onProgress);
       await (_db.update(_db.playlists)..where((t) => t.id.equals(playlist.id)))
           .write(PlaylistsCompanion(
         channelCount: Value(total),
         lastRefresh: Value(DateTime.now()),
+        epgUpdatedAt: needsGuide ? const Value(null) : const Value.absent(),
       ),);
     });
 

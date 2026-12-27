@@ -1,0 +1,266 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:drift/drift.dart' hide isNull, isNotNull;
+import 'package:flowtv/data/datasources/local/drift/app_database.dart';
+import 'package:flowtv/data/repositories/epg_repository.dart';
+import 'package:flowtv/presentation/providers/epg_provider.dart';
+import 'package:flowtv/presentation/providers/playlist_provider.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../helpers/test_database.dart';
+
+class _FakeRepository extends EpgRepository {
+  final fetched = <String>[];
+  Object? error;
+
+  /// While set, downloads do not finish.
+  Completer<void>? hold;
+
+  @override
+  Future<EpgImport> fetchAndStoreEpg(String url,
+      {ProgressCallback? onProgress}) async {
+    fetched.add(url);
+    await hold?.future;
+    if (error case final error?) throw error;
+    return (programs: 1, epgIds: await getListedEpgIds());
+  }
+}
+
+void main() {
+  late AppDatabase db;
+
+  Future<int> addPlaylist(
+    String name, {
+    bool active = true,
+    DateTime? epgUpdatedAt,
+    int channelCount = 1,
+  }) =>
+      db.into(db.playlists).insert(PlaylistsCompanion.insert(
+            name: name,
+            url: 'http://example.test/$name',
+            type: PlaylistType.m3u,
+            createdAt: DateTime(2026),
+            isActive: Value(active),
+            epgUrl: Value('http://example.test/$name.xml'),
+            epgUpdatedAt: Value(epgUpdatedAt),
+            channelCount: Value(channelCount),
+          ));
+
+  Future<void> saveInterval(int hours) => db
+      .update(db.appSettingsTable)
+      .write(AppSettingsTableCompanion(epgRefreshHours: Value(hours)));
+
+  setUp(() => db = useTestDatabase());
+
+  group('auto refresh', () {
+    late _FakeRepository repository;
+    late ProviderContainer container;
+
+    Future<void> settle() =>
+        Future<void>.delayed(const Duration(milliseconds: 100));
+
+    /// What happens at app start.
+    Future<void> launch() async {
+      repository = _FakeRepository();
+      container = ProviderContainer(
+        overrides: [epgRepositoryProvider.overrideWithValue(repository)],
+      );
+      addTearDown(container.dispose);
+      container.listen(activePlaylistProvider, (_, _) {});
+      await container.read(epgManagerProvider).startAutoRefresh();
+      await settle();
+    }
+
+    DateTime ago(Duration d) => DateTime.now().subtract(d);
+
+    test('fetches a guide that was never fetched, once', () async {
+      await addPlaylist('a');
+      await launch();
+      expect(repository.fetched, ['http://example.test/a.xml']);
+      expect(container.read(epgLastUpdateProvider), isNotNull);
+    });
+
+    test('does nothing when switched off', () async {
+      await saveInterval(0);
+      await addPlaylist('a');
+      await launch();
+      expect(repository.fetched, isEmpty);
+    });
+
+    test('honors the saved interval at launch', () async {
+      await addPlaylist('a', epgUpdatedAt: ago(const Duration(hours: 4)));
+      await launch();
+      expect(repository.fetched, isEmpty, reason: 'the default is 6 hours');
+
+      await saveInterval(3);
+      await launch();
+      expect(repository.fetched, hasLength(1));
+
+      await db.update(db.playlists).write(PlaylistsCompanion(
+          epgUpdatedAt: Value(ago(const Duration(hours: 20)))));
+      await saveInterval(24);
+      await launch();
+      expect(repository.fetched, isEmpty);
+    });
+
+    test('fetches when another playlist becomes active', () async {
+      await addPlaylist('a', epgUpdatedAt: DateTime.now());
+      final b = await addPlaylist('b', active: false);
+      await launch();
+      expect(repository.fetched, isEmpty);
+
+      await container.read(playlistManagerProvider).setActivePlaylist(b);
+      await settle();
+      expect(repository.fetched, ['http://example.test/b.xml']);
+    });
+
+    test('a failed download is not recorded as an update', () async {
+      await addPlaylist('a');
+      await launch();
+      repository.error = const SocketException('down');
+      await db.update(db.playlists)
+          .write(const PlaylistsCompanion(epgUpdatedAt: Value(null)));
+      await expectLater(container.read(epgManagerProvider).fetchEpg(),
+          throwsA(isA<SocketException>()));
+      await settle();
+      expect(container.read(epgLastUpdateProvider), isNull);
+    });
+
+    test('waits until the playlist has channels', () async {
+      await addPlaylist('a', channelCount: 0);
+      await launch();
+      expect(repository.fetched, isEmpty);
+
+      await db.update(db.playlists)
+          .write(const PlaylistsCompanion(channelCount: Value(5)));
+      await settle();
+      expect(repository.fetched, hasLength(1));
+    });
+
+    test('fetches from a changed address at once, also during a download',
+        () async {
+      final id = await addPlaylist('a');
+      repository = _FakeRepository();
+      await launch();
+      expect(repository.fetched, ['http://example.test/a.xml']);
+
+      final manager = container.read(playlistManagerProvider);
+      await manager.updatePlaylist(playlistId: id, epgUrl: 'http://new/1.xml');
+      await settle();
+      expect(repository.fetched.last, 'http://new/1.xml');
+
+      final hold = repository.hold = Completer<void>();
+      await manager.updatePlaylist(playlistId: id, epgUrl: 'http://new/2.xml');
+      await settle();
+      await manager.updatePlaylist(playlistId: id, epgUrl: 'http://new/3.xml');
+      await settle();
+      repository.hold = null;
+      hold.complete();
+      await settle();
+      expect(repository.fetched.last, 'http://new/3.xml');
+      expect(container.read(epgLastUpdateProvider), isNotNull);
+    });
+
+    test('switching playlist during a download fetches the other one too',
+        () async {
+      for (final failing in [false, true]) {
+        await db.delete(db.playlists).go();
+        await addPlaylist('a', epgUpdatedAt: DateTime.now());
+        final b = await addPlaylist('b', active: false);
+        await launch();
+        final hold = repository.hold = Completer<void>();
+        if (failing) repository.error = const SocketException('down');
+        unawaited(container
+            .read(epgManagerProvider)
+            .fetchEpg()
+            .catchError((Object _) {}));
+        await settle();
+
+        await container.read(playlistManagerProvider).setActivePlaylist(b);
+        await settle();
+        repository.hold = null;
+        hold.complete();
+        await Future<void>.delayed(Duration.zero);
+        repository.error = null;
+        await settle();
+        expect(repository.fetched,
+            ['http://example.test/a.xml', 'http://example.test/b.xml'],
+            reason: 'failing: $failing');
+        container.dispose();
+      }
+    });
+
+    test('a manual refresh of another playlist does not join the wrong one',
+        () async {
+      await addPlaylist('a', epgUpdatedAt: DateTime.now());
+      final b =
+          await addPlaylist('b', active: false, epgUpdatedAt: DateTime.now());
+      await launch();
+      final hold = repository.hold = Completer<void>();
+      final manager = container.read(epgManagerProvider);
+      unawaited(manager.fetchEpg());
+      await container.read(playlistManagerProvider).setActivePlaylist(b);
+      await settle();
+      final second = manager.fetchEpg();
+      repository.hold = null;
+      hold.complete();
+      await second;
+      expect(repository.fetched.last, 'http://example.test/b.xml');
+    });
+
+    test('two requests share one download', () async {
+      await addPlaylist('a', epgUpdatedAt: DateTime.now());
+      await launch();
+      final manager = container.read(epgManagerProvider);
+      await Future.wait([manager.fetchEpg(), manager.fetchEpg()]);
+      expect(repository.fetched, hasLength(1));
+    });
+  });
+
+  test('stores only the guide of listed channels and drops the rest', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    HttpOverrides.global = null;
+    final temp = await Directory.systemTemp.createTemp('epg_store_test');
+    addTearDown(() => temp.delete(recursive: true));
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            (_) async => temp.path);
+
+    String programme(String channel, String title) =>
+        '<programme channel="$channel" start="20300101100000 +0000" '
+        'stop="20300101110000 +0000"><title>$title</title></programme>';
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) => request.response
+      ..add(utf8.encode('<tv>${programme('espn', 'Football')}'
+          '${programme('unknown', 'Nobody has this')}</tv>'))
+      ..close());
+
+    final playlistId = await addPlaylist('a');
+    await db.into(db.channels).insert(ChannelsCompanion.insert(
+        playlistId: playlistId,
+        name: 'ESPN',
+        streamUrl: 'http://h/1',
+        epgId: const Value('espn')));
+    // Left over from before the guide was filtered.
+    await db.into(db.epgPrograms).insert(EpgProgramsCompanion.insert(
+        channelId: 'old',
+        title: 'Old',
+        startTime: DateTime(2030),
+        endTime: DateTime(2030, 1, 2)));
+
+    final result = await EpgRepository()
+        .fetchAndStoreEpg('http://127.0.0.1:${server.port}/guide');
+
+    expect(result.programs, 1);
+    expect(result.epgIds, {'espn'});
+    expect((await db.select(db.epgPrograms).get()).map((p) => p.title),
+        ['Football']);
+    expect(temp.listSync(), isEmpty, reason: 'the download must be deleted');
+  });
+}

@@ -1,6 +1,8 @@
+import 'dart:io';
 import 'dart:isolate';
 
 import 'package:drift/drift.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../datasources/local/database_service.dart';
 import '../datasources/local/drift/app_database.dart';
@@ -12,6 +14,9 @@ import '../../core/utils/logger.dart';
 /// [total] is the total number of items to process
 /// [phase] describes what phase we're in (e.g., "Downloading", "Parsing", "Storing")
 typedef ProgressCallback = void Function(int current, int total, String phase);
+
+/// What a guide download has stored: how many programs, and for which channels.
+typedef EpgImport = ({int programs, Set<String> epgIds});
 
 /// Repository for EPG data operations
 class EpgRepository {
@@ -25,10 +30,12 @@ class EpgRepository {
   /// entire store phase, even though statement execution is already
   /// backgrounded. Stream queries on the main connection still get update
   /// notifications, so open guide views refresh as usual.
-  Future<int> fetchAndStoreEpg(
+  Future<EpgImport> fetchAndStoreEpg(
     String url, {
     ProgressCallback? onProgress,
   }) async {
+    // Plugins cannot be reached from the worker, so look this up here.
+    final tempDir = (await getTemporaryDirectory()).path;
     final progressPort = ReceivePort();
     final subscription = progressPort.listen((message) {
       if (message is List && message.length == 3) {
@@ -40,7 +47,7 @@ class EpgRepository {
     try {
       return await _db.computeWithDatabase(
         connect: AppDatabase.fromConnection,
-        computation: _makeComputation(url, progressPort.sendPort),
+        computation: _makeComputation(url, tempDir, progressPort.sendPort),
       );
     } finally {
       await subscription.cancel();
@@ -53,17 +60,19 @@ class EpgRepository {
   /// whole enclosing context across the isolate boundary — including the
   /// caller's [onProgress] callback and everything it captures (timers,
   /// providers) — which fails with "object is unsendable".
-  static Future<int> Function(AppDatabase) _makeComputation(
+  static Future<EpgImport> Function(AppDatabase) _makeComputation(
     String url,
+    String tempDir,
     SendPort progress,
   ) {
-    return (db) => _downloadParseAndStore(db, url, progress);
+    return (db) => _downloadParseAndStore(db, url, tempDir, progress);
   }
 
   /// Runs inside the worker isolate — must not touch main-isolate state.
-  static Future<int> _downloadParseAndStore(
+  static Future<EpgImport> _downloadParseAndStore(
     AppDatabase db,
     String url,
+    String tempDir,
     SendPort progress,
   ) async {
     // Statics are per-isolate — without this the worker's logs are dropped.
@@ -72,8 +81,17 @@ class EpgRepository {
 
     final parser = XmltvParser();
     final List<XmltvProgram> programs;
+    var epgIds = <String>{};
     try {
-      final result = await parser.parseFromUrl(url);
+      final result = await parser.parseFromUrl(
+        url,
+        tempDir: Directory(tempDir),
+        keep: () async {
+          final wanted = await _wantedPrograms(db);
+          epgIds = wanted.channelIds;
+          return wanted;
+        },
+      );
       programs = result.programs;
     } finally {
       parser.close();
@@ -126,17 +144,86 @@ class EpgRepository {
       progress.send([processed, total, 'Updating programs...']);
     }
 
-    // Clean up stale programs that ended more than 6 hours ago
-    final staleThreshold = DateTime.now().subtract(const Duration(hours: 6));
-    final deleted = await (db.delete(db.epgPrograms)
-          ..where((t) => t.endTime.isSmallerThanValue(staleThreshold)))
-        .go();
+    // Clean up programs that are over, or belong to no channel any more
+    final deleted = await _deleteUnneeded(db);
     if (deleted > 0) {
       AppLogger.info('EPG: Cleaned up $deleted stale programs');
+      await _reclaimSpace(db);
     }
 
     AppLogger.info('EPG: Upserted $total programs');
-    return total;
+    return (programs: total, epgIds: epgIds);
+  }
+
+  /// In portions. All queries of the app share one connection, and the first
+  /// cleanup of an old, unfiltered guide removes hundreds of thousands of rows.
+  static Future<int> _deleteUnneeded(AppDatabase db) async {
+    const portion = 5000;
+    final programs = db.epgPrograms;
+    var deleted = 0;
+    while (true) {
+      final unneeded = db.selectOnly(programs)
+        ..addColumns([programs.id])
+        ..where(
+          programs.endTime
+                  .isSmallerThanValue(DateTime.now().subtract(_keepEnded)) |
+              programs.channelId.isNotInQuery(_listedEpgIds(db)),
+        )
+        ..limit(portion);
+      final count = await (db.delete(programs)
+            ..where((t) => t.id.isInQuery(unneeded)))
+          .go();
+      deleted += count;
+      if (count < portion) return deleted;
+    }
+  }
+
+  /// How long programs stay in the guide after they ended.
+  static const _keepEnded = Duration(hours: 6);
+
+  /// The guide ids of all channels in all playlists.
+  Future<Set<String>> getListedEpgIds() async =>
+      (await _wantedPrograms(_db)).channelIds;
+
+  /// The guide ids of all channels in all playlists.
+  static JoinedSelectStatement _listedEpgIds(AppDatabase db) =>
+      db.selectOnly(db.channels, distinct: true)
+        ..addColumns([db.channels.epgId])
+        ..where(db.channels.epgId.isNotNull());
+
+  /// Guides cover every channel the provider has, usually hundreds of times
+  /// more than a playlist contains.
+  static Future<XmltvFilter> _wantedPrograms(AppDatabase db) async {
+    final ids = await _listedEpgIds(db)
+        .map((row) => row.read(db.channels.epgId)!)
+        .get();
+    return (
+      channelIds: ids.toSet(),
+      endsAfter: DateTime.now().subtract(_keepEnded),
+    );
+  }
+
+  /// SQLite never shrinks its file on its own. Rebuild it when most of it is
+  /// empty, as it is after the first cleanup of an old, unfiltered guide.
+  static Future<void> _reclaimSpace(AppDatabase db) async {
+    Future<int> read(String pragma) async =>
+        (await db.customSelect('PRAGMA $pragma').getSingle())
+            .data
+            .values
+            .first as int;
+
+    final pages = await read('page_count');
+    final free = await read('freelist_count');
+    if (free < 5000 || free < pages ~/ 2) return;
+
+    try {
+      await db.customStatement('VACUUM');
+      await db.customStatement('PRAGMA wal_checkpoint(TRUNCATE)');
+      AppLogger.info('EPG: Database shrunk from $pages to '
+          '${await read('page_count')} pages');
+    } catch (e) {
+      AppLogger.warning('EPG: Could not shrink the database: $e');
+    }
   }
 
   /// Get programs for a channel

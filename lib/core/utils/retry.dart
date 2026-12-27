@@ -23,6 +23,8 @@ Future<T> withRetry<T>(
         final code = e.statusCode!;
         if (code == 401 || code == 403 || code == 404) rethrow;
       }
+      // Broken content does not get better by downloading it again.
+      if (e is EpgParseException) rethrow;
       if (attempt == maxAttempts) rethrow;
 
       // Cap the exponent to prevent overflow with large maxAttempts

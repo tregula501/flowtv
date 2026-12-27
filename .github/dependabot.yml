@@ -7,8 +7,19 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 10
-    labels:
-      - "dependencies"
+    # Packages that only work together, in one PR each. Separate PRs for them
+    # cannot pass, and ten open PRs stop Dependabot altogether.
+    groups:
+      riverpod:
+        patterns: ["*riverpod*"]
+      drift:
+        patterns: ["drift", "drift_dev"]
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+    ignore:
+      # Needs a newer Android SDK, and casting has to be tested on a real TV.
+      - dependency-name: "flutter_chrome_cast"
+        versions: [">=1.5.0"]
     commit-message:
       prefix: "deps"
 
@@ -18,8 +29,5 @@ updates:
     schedule:
       interval: "weekly"
       day: "monday"
-    labels:
-      - "dependencies"
-      - "ci"
     commit-message:
       prefix: "ci"
