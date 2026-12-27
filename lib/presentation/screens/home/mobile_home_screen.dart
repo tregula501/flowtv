@@ -21,6 +21,7 @@ import '../../widgets/category_sidebar.dart' show channelCategoriesProvider;
 import '../../widgets/channel_grid.dart';
 import '../../widgets/common/app_error_view.dart';
 import '../../widgets/common/entrance.dart';
+import '../../widgets/common/flow_logo.dart';
 import '../../widgets/common/skeleton.dart';
 import '../../widgets/today/event_labels.dart';
 import '../../widgets/today/event_tile.dart';
@@ -310,11 +311,7 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen>
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(
-              Icons.live_tv,
-              size: 80,
-              color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.5),
-            ).animatedReveal(context),
+            const FlowLogo(size: 88).animatedReveal(context),
             const SizedBox(height: 24),
             Text(
               l10n.welcomeTitle,
