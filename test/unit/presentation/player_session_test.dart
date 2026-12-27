@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' show Media;
 
 import '../../helpers/fake_player.dart';
+import '../../helpers/test_database.dart';
 
 /// Notes how many streams had been opened when it was asked to let go of the TV.
 class _FakeCast extends CastControllerNotifier {
@@ -246,6 +247,75 @@ void main() {
       expect(state().error, isNotNull);
       expect(state().hadPicture, isFalse);
     });
+  });
+
+  test('the volume is shown before the player answers', () {
+    run((async, controller, player, state) {
+      controller.setVolume(0.4);
+      expect(state().volume, 0.4);
+      async.flushMicrotasks();
+      expect(player.volume, 40);
+    });
+  });
+
+  test('sound comes back as loud as it was', () {
+    for (final volume in [1.0, 0.4]) {
+      run((async, controller, player, state) {
+        controller.setVolume(volume);
+        controller.keepVolume();
+        controller.toggleMute();
+        expect(player.volume, 0);
+        expect(state().isMuted, isTrue);
+        expect(state().volume, volume);
+        controller.toggleMute();
+        expect(player.volume, volume * 100);
+
+        // Dragged to the end, over everything in between.
+        controller.setVolume(0.1);
+        controller.setVolume(0);
+        controller.keepVolume();
+        expect(state().isSilent, isTrue);
+        controller.toggleMute();
+        expect(player.volume, volume * 100);
+        expect(state().volume, volume);
+        expect(state().isSilent, isFalse);
+      });
+    }
+  });
+
+  test('the volume is there again at the next start, but not silence',
+      () async {
+    final db = useTestDatabase();
+    Future<double> stored() async =>
+        (await db.select(db.appSettingsTable).getSingle()).volume;
+    (PlayerControllerNotifier, FakePlayer, PlayerState Function()) start() {
+      final players = FakePlayers();
+      final container = ProviderContainer(overrides: players.overrides);
+      addTearDown(container.dispose);
+      final controller = container.read(playerControllerProvider.notifier);
+      return (
+        controller,
+        players.created.single,
+        () => container.read(playerControllerProvider)
+      );
+    }
+
+    final (controller, _, _) = start();
+    await pumpEventQueue();
+    await controller.setVolume(0.4);
+    await controller.keepVolume();
+    expect(await stored(), 0.4);
+    controller.toggleMute();
+    await controller.keepVolume();
+    controller.toggleMute();
+    await controller.setVolume(0);
+    await controller.keepVolume();
+    expect(await stored(), 0.4);
+
+    final (_, player, state) = start();
+    await pumpEventQueue();
+    expect(state().volume, 0.4);
+    expect(player.volume, 40);
   });
 
   test('closing the player right after pressing refresh stays closed', () {

@@ -147,6 +147,9 @@ class PlayerState {
       error != null ||
       (isBuffering && !hadPicture);
 
+  /// Whether there is no sound, because of the button or the slider.
+  bool get isSilent => isMuted || volume == 0;
+
   const PlayerState({
     this.isPlaying = false,
     this.isBuffering = false,
@@ -291,8 +294,8 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
   Timer? _errorGraceTimer;
   static const _errorGrace = Duration(seconds: 3);
 
-  // Saved volume for mute/unmute (the stream listener overwrites state.volume)
-  double _preMuteVolume = 1.0;
+  // The volume to come back to from silence.
+  double _keptVolume = 1.0;
 
   // Stream subscriptions for cleanup
   final List<StreamSubscription> _subscriptions = [];
@@ -326,7 +329,7 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     _player = null;
     _videoController = null;
 
-    _loadBufferSizeFromDb();
+    _loadSettingsFromDb();
     _initPlayer();
 
     _retry.onOpenAttempt = () {
@@ -360,8 +363,12 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     return const PlayerState();
   }
 
-  /// Load persisted buffer size from database
-  Future<void> _loadBufferSizeFromDb() async {
+  // Phones and tablets have keys for the volume. If it was low here as well, it
+  // would look like a fault.
+  static final _remembersVolume = !Platform.isAndroid && !Platform.isIOS;
+
+  /// Load persisted buffer size and volume from database
+  Future<void> _loadSettingsFromDb() async {
     try {
       final db = DatabaseService.instance;
       final settings = await (db.select(db.appSettingsTable)..limit(1)).getSingle();
@@ -377,8 +384,12 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
         await _applyBufferSettings();
         AppLogger.info('Loaded buffer size from DB: ${saved.displayName}');
       }
+      if (_remembersVolume && settings.volume != state.volume) {
+        _keptVolume = settings.volume;
+        await setVolume(_keptVolume);
+      }
     } catch (e) {
-      AppLogger.warning('Could not load buffer size from database: $e');
+      AppLogger.warning('Could not load player settings from database: $e');
     }
   }
 
@@ -483,16 +494,6 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     _subscriptions.add(
       _player!.stream.buffer.listen((buffer) {
         if (!_isDisposed) state = state.copyWith(bufferedDuration: buffer);
-      }),
-    );
-
-    _subscriptions.add(
-      _player!.stream.volume.listen((volume) {
-        if (_isDisposed) return;
-        // Don't overwrite volume state while muted (keep showing pre-mute volume)
-        if (!state.isMuted) {
-          state = state.copyWith(volume: volume / 100);
-        }
       }),
     );
 
@@ -1003,22 +1004,38 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
 
   /// Set volume (0.0 to 1.0)
   Future<void> setVolume(double volume) async {
+    // The player answers late while a stream hangs. The slider must not.
+    state = state.copyWith(volume: volume);
     await _player?.setVolume(volume * 100);
   }
 
-  /// Toggle mute
+  /// Come back to the current volume after silence and, on a PC, at the next
+  /// start. For when the user has let go of the slider.
+  Future<void> keepVolume() async {
+    if (state.volume == 0) return;
+    _keptVolume = state.volume;
+    if (!_remembersVolume) return;
+    try {
+      final db = DatabaseService.instance;
+      await (db.update(db.appSettingsTable)..where((t) => t.id.equals(1)))
+          .write(AppSettingsTableCompanion(volume: Value(_keptVolume)));
+    } catch (e) {
+      AppLogger.warning('Could not save the volume to database: $e');
+    }
+  }
+
+  /// Toggle mute. Also brings back the sound if the slider is at zero.
   void toggleMute() {
     final player = _player;
     if (player == null) return;
-    if (state.isMuted) {
-      // Restore the saved volume
-      player.setVolume(_preMuteVolume * 100);
+    if (state.isSilent) {
+      final volume = state.volume > 0 ? state.volume : _keptVolume;
+      state = state.copyWith(isMuted: false, volume: volume);
+      player.setVolume(volume * 100);
     } else {
-      // Save current volume before muting
-      _preMuteVolume = state.volume > 0 ? state.volume : 1.0;
+      state = state.copyWith(isMuted: true);
       player.setVolume(0);
     }
-    state = state.copyWith(isMuted: !state.isMuted);
   }
 
   /// Seek to position

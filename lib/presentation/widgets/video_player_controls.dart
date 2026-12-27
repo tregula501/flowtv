@@ -432,19 +432,19 @@ class MuteButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
-    final isMuted =
-        ref.watch(playerControllerProvider.select((s) => s.isMuted));
+    final isSilent =
+        ref.watch(playerControllerProvider.select((s) => s.isSilent));
     final isLoud =
         ref.watch(playerControllerProvider.select((s) => s.volume > 0.5));
     return IconButton(
       icon: Icon(
-        isMuted
+        isSilent
             ? Icons.volume_off
             : isLoud
                 ? Icons.volume_up
                 : Icons.volume_down,
       ),
-      tooltip: isMuted ? l10n.unmute : l10n.mute,
+      tooltip: isSilent ? l10n.unmute : l10n.mute,
       onPressed: () => ref.read(playerControllerProvider.notifier).toggleMute(),
     );
   }
@@ -474,6 +474,8 @@ class _VolumeSlider extends ConsumerWidget {
             }
             controller.setVolume(value);
           },
+          onChangeEnd: (_) =>
+              ref.read(playerControllerProvider.notifier).keepVolume(),
         ),
       ),
     );

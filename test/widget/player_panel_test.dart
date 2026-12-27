@@ -883,6 +883,32 @@ void main() {
       expect(player.volume, inExclusiveRange(0, 100));
     });
 
+    testWidgets('silence shows, and ends at the volume from before',
+        (tester) async {
+      final app = await pumpPanel(tester, size: const Size(560, 750));
+      final slider = tester.getRect(find.byType(Slider));
+      final player = app.player.player as FakePlayer;
+      Slider shown() => tester.widget(find.byType(Slider));
+
+      await tester.tapAt(slider.center);
+      await app.wait(100);
+      expect(player.volume, closeTo(50, 1));
+      expect(shown().value, closeTo(0.5, 0.01));
+
+      final drag = await tester.startGesture(slider.center);
+      for (var i = 0; i < 12; i++) {
+        await drag.moveBy(const Offset(-10, 0));
+      }
+      await drag.up();
+      await app.wait(100);
+      expect(player.volume, 0);
+      expect(find.byIcon(Icons.volume_off), findsOneWidget);
+      await app.tap(find.byTooltip('Unmute'));
+      expect(player.volume, closeTo(50, 1));
+      expect(shown().value, closeTo(0.5, 0.01));
+      expect(find.byIcon(Icons.volume_off), findsNothing);
+    });
+
     for (final (name, theme) in [
       ('dark', AppTheme.darkTheme),
       ('light', AppTheme.lightTheme),
