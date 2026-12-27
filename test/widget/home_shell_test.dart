@@ -969,6 +969,26 @@ void main() {
           contains(_watched(container).single));
     });
 
+    testWidgets('Enter goes to the first result also from far down the list',
+        (tester) async {
+      await _pump(tester, const HomeScreen(), events: [], channels: [
+        for (var i = 10; i < 99; i++) listedChannel(i, 'Sports $i'),
+      ]);
+      await _search(tester, 'sports');
+      await tester.drag(find.byType(SearchResults), const Offset(0, -2000));
+      await tester.pump();
+      expect(find.text('Sports 10'), findsNothing);
+
+      await tester.showKeyboard(_searchField);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      for (var i = 0; i < 3; i++) {
+        await tester.pump();
+      }
+      final focused = FocusManager.instance.primaryFocus!.context!
+          .findAncestorWidgetOfExactType<ChannelTile>();
+      expect(focused?.channel.name, 'Sports 10');
+    });
+
     testWidgets('Enter leaves the keyboard to the page without results',
         (tester) async {
       final container = await _pump(tester, const HomeScreen());
@@ -977,6 +997,8 @@ void main() {
       await _press(tester, LogicalKeyboardKey.enter);
       await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pump();
+      expect(find.byType(SearchResults), findsOneWidget,
+          reason: 'without the wait for another letter');
       await tester.pump();
       expect(FocusManager.instance.primaryFocus!.debugLabel, 'Home');
       await _press(tester, LogicalKeyboardKey.keyM);

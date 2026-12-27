@@ -113,12 +113,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with HomeSearch {
     // The results may have to be built first.
     WidgetsBinding.instance
       ..addPostFrameCallback((_) {
-        if (_pageFocus.hasPrimaryFocus &&
-            _contentFocus.traversalDescendants.isNotEmpty) {
-          _contentFocus
-            ..requestFocus()
-            ..nextFocus();
+        final results = _contentFocus.traversalDescendants;
+        if (!_pageFocus.hasPrimaryFocus || results.isEmpty) return;
+        final list = Scrollable.maybeOf(results.first.context!)?.position;
+        if (list != null && list.pixels > 0) {
+          // The first one is not even built that far down.
+          list.jumpTo(0);
+          _goToFirstResult();
+          return;
         }
+        _contentFocus
+          ..requestFocus()
+          ..nextFocus();
       })
       ..ensureVisualUpdate();
   }
