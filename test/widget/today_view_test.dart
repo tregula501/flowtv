@@ -433,9 +433,9 @@ void main() {
               .widget<AnchoredList>(find.byType(AnchoredList))
               .layout!(size.width);
           // More would be too far down at the end of the list. Less is only the
-          // one line that says that nothing is on.
+          // pixel that the font adds to each of up to five lines.
           final height = position(tester).maxScrollExtent + size.height;
-          expect(height - layout.height, inInclusiveRange(0, 34),
+          expect(height - layout.height, inInclusiveRange(0, 5),
               reason: '$size');
         }
       });
@@ -515,6 +515,28 @@ void main() {
       await tester.pump();
       expect(position(tester).pixels, isNot(moreOrLessEquals(1500)));
       expect(tester.getTopLeft(card(27)).dy, moreOrLessEquals(top));
+    });
+
+    testWidgets('does not go by what the league buttons cover',
+        (tester) async {
+      final container = await _pump(
+        tester,
+        const _NextToPlayer(child: TodayView()),
+        overrides: todayOverrides(events: _busyDay),
+      );
+      final edge = tester.getBottomLeft(find.byType(LeagueFilter)).dy;
+      double topOf(int i) => tester.getTopLeft(card(i)).dy;
+      // The second row begins behind the buttons.
+      position(tester).jumpTo(topOf(4) - edge + 20);
+      await tester.pump();
+      expect(topOf(4), edge - 20);
+      final top = topOf(8);
+      container
+          .read(currentChannelProvider.notifier)
+          .select(_busyDay.last.feeds.first.channel);
+      await tester.pump();
+      expect(topOf(4), lessThan(edge - 20), reason: 'fewer columns');
+      expect(topOf(8), moreOrLessEquals(top));
     });
 
     testWidgets('starts over with another league', (tester) async {

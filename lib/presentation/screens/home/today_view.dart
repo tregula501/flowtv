@@ -87,7 +87,11 @@ class TodayView extends ConsumerWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Text(
                   l10n.noGamesOnNow,
-                  style: TextStyle(color: FlowColors.of(context).muted),
+                  style: TextStyle(
+                    color: FlowColors.of(context).muted,
+                    fontSize: _emptySize,
+                    height: cardLineHeight,
+                  ),
                 ),
               ),
             )
@@ -160,6 +164,9 @@ class TodayView extends ConsumerWidget {
     );
   }
 
+  /// The size of the text that says that nothing is on.
+  static const _emptySize = 14.0;
+
   /// Where the cards are on a page of some width. With another [league] it is
   /// another list, where no game is to be followed.
   ListLayout Function(double width) _layoutOf(
@@ -173,6 +180,10 @@ class TodayView extends ConsumerWidget {
     final heading = SliverHeading.heightIn(context);
     final firstHeading =
         SliverHeading.heightIn(context, top: hasFilter ? 8 : 14);
+    final empty = shown.onNow.isEmpty
+        ? (MediaQuery.textScalerOf(context).scale(_emptySize) * cardLineHeight)
+            .floorToDouble()
+        : 0.0;
     final eventGrid = SliverEvents.gridIn(context);
     final channelGrid = SliverYourChannels.gridIn(context, yours);
     return (width) {
@@ -194,7 +205,7 @@ class TodayView extends ConsumerWidget {
           events(
             _Part.onNow,
             shown.onNow,
-            above: filter + firstHeading,
+            above: filter + firstHeading + empty,
           ),
           if (yours > 0)
             ListSection.grid(
