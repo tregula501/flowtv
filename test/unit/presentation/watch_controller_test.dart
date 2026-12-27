@@ -115,20 +115,25 @@ class _FakeChannels extends ChannelManager {
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(mockWakelock);
   final a = _channel(1);
   final b = _channel(2);
+
+  late FakePlayers players;
 
   void run(
     void Function(FakeAsync async, WatchController watch, _FakeCast tv,
             ProviderContainer container)
-        body,
-  ) {
+        body, {
+    bool hasRealPlayer = false,
+  }) {
     fakeAsync((async) {
       log = [];
+      players = FakePlayers();
       final container = ProviderContainer(overrides: [
-        // For the tiles of multi-view.
-        ...FakePlayers().overrides,
-        playerControllerProvider.overrideWith(_FakePlayer.new),
+        ...players.overrides,
+        if (!hasRealPlayer)
+          playerControllerProvider.overrideWith(_FakePlayer.new),
         castControllerProvider.overrideWith(_FakeCast.new),
         channelManagerProvider.overrideWithValue(_FakeChannels()),
       ]);
@@ -383,6 +388,98 @@ void main() {
       expect(log, ['cast C1', 'disconnect']);
       async.elapse(const Duration(milliseconds: 200));
       expect(log, ['cast C1', 'disconnect', 'release', 'play C1']);
+    });
+  });
+
+  group('the player after stopping the cast', () {
+    PlayerState player(ProviderContainer container) =>
+        container.read(playerControllerProvider);
+
+    /// The cast of [a] has just been stopped. It can be played here by now, too.
+    void runStopped(
+      void Function(FakeAsync async, WatchController watch, _FakeCast tv,
+              ProviderContainer container)
+          body,
+    ) =>
+        run(hasRealPlayer: true, (async, watch, tv, container) {
+          watch.watch(a);
+          async.elapse(const Duration(seconds: 10));
+          expect(player(container).error, isNotNull);
+          players.created.single
+            ..alive.addAll([a.streamUrl, b.streamUrl])
+            ..calls.clear();
+          tv.setConnected(true);
+          watch.moveToTv(a);
+          async.elapse(const Duration(seconds: 10));
+          expect(log.last, 'cast C1');
+
+          watch.bringBack();
+          async.elapse(const Duration(seconds: 1));
+          body(async, watch, tv, container);
+          container.read(playerControllerProvider.notifier).stop();
+        });
+
+    test('is loading, and what was wrong before is forgotten', () {
+      runStopped((async, watch, tv, container) {
+        expect(player(container).isBuffering, isTrue);
+        expect(player(container).error, isNull);
+        expect(players.created.single.opened, isEmpty);
+        async.elapse(const Duration(seconds: 2));
+        expect(player(container).isBuffering, isFalse);
+        expect(players.created.single.isAudible, isTrue);
+      });
+    });
+
+    test('opens the channel only once if play is pressed', () {
+      runStopped((async, watch, tv, container) {
+        container.read(playerControllerProvider.notifier).playPause();
+        async.elapse(const Duration(seconds: 10));
+        expect(players.created.single.opened, ['1']);
+      });
+    });
+
+    test('is not loading any more once it is closed', () {
+      runStopped((async, watch, tv, container) {
+        container.read(currentChannelProvider.notifier).select(null);
+        container.read(playerControllerProvider.notifier).stop();
+        async.elapse(const Duration(seconds: 10));
+        expect(player(container).isBuffering, isFalse);
+        expect(players.created.single.opened, isEmpty);
+      });
+    });
+
+    test('goes on to another channel that is picked', () {
+      runStopped((async, watch, tv, container) {
+        watch.watch(b);
+        async.elapse(const Duration(seconds: 10));
+        expect(player(container).isBuffering, isFalse);
+        expect(players.created.single.opened, ['2']);
+      });
+    });
+
+    test('is not loading while another channel is on the TV', () {
+      runStopped((async, watch, tv, container) {
+        tv.setConnected(true);
+        watch.watch(b);
+        async.elapse(const Duration(seconds: 10));
+        expect(log.last, 'cast C2');
+        expect(player(container).isBuffering, isFalse);
+      });
+    });
+
+    test('plays on if the TV was connected but not used', () {
+      run(hasRealPlayer: true, (async, watch, tv, container) {
+        players.alive.add(a.streamUrl);
+        watch.watch(a);
+        async.elapse(const Duration(seconds: 1));
+        tv.setConnected(true);
+        watch.bringBack();
+        async.flushMicrotasks();
+        expect(player(container).isBuffering, isFalse);
+        async.elapse(const Duration(seconds: 10));
+        expect(players.created.single.opened, ['1']);
+        container.read(playerControllerProvider.notifier).stop();
+      });
     });
   });
 

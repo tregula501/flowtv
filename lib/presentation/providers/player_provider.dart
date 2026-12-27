@@ -680,6 +680,10 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     state = state.copyWith(isBuffering: false);
   }
 
+  /// Show that a channel is on its way before it can be opened.
+  void setLoading(bool isLoading) => _updateState((state) =>
+      state.copyWith(isBuffering: isLoading, clearError: isLoading));
+
   /// Apply MPV-specific buffer settings via shared utility
   Future<void> _applyBufferSettings() async {
     final player = _player;

@@ -99,6 +99,7 @@ class WatchController {
       await _playHere(channel, request);
       return false;
     }
+    _player.setLoading(false);
     return _cast.castMedia(
       url: channel.streamUrl,
       title: channel.name,
@@ -112,12 +113,15 @@ class WatchController {
     final request = ++_request;
     _cast.setPreparing(false);
     _castChannelId = null;
+    if (_player.currentChannel == null) _player.setLoading(true);
     await _cast.disconnect();
     await Future.delayed(_releaseAfterCast);
 
     // The user may have closed the player or picked something else by now.
     final channel = _ref.read(currentChannelProvider);
     if (request != _request || channel == null) return;
+    // Or pressed play, and it is open already.
+    if (_player.currentChannel?.id == channel.id) return;
     await _playHere(channel, request);
   }
 
