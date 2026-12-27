@@ -3,7 +3,6 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../../core/extensions/datetime_extensions.dart';
@@ -21,11 +20,12 @@ import '../../widgets/add_playlist_dialog.dart';
 import '../../widgets/category_sidebar.dart';
 import '../../widgets/channel_grid.dart';
 import '../../widgets/common/app_error_view.dart';
+import '../../widgets/common/press_shield.dart';
 import '../../widgets/common/entrance.dart';
-import '../../widgets/common/skeleton.dart';
 import '../../widgets/today/search_results.dart';
 import '../player/fullscreen_player_screen.dart';
 import '../player/player_screen.dart';
+import 'home_shared.dart';
 import 'today_view.dart';
 
 /// The home screen of PCs and tablets: sidebar, what was picked there, player.
@@ -36,7 +36,7 @@ class HomeScreen extends ConsumerStatefulWidget {
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends ConsumerState<HomeScreen> {
+class _HomeScreenState extends ConsumerState<HomeScreen> with HomeSearch {
   static const double _minPlayerWidth = 360;
   static const double _maxPlayerWidth = 560;
 
@@ -45,34 +45,33 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   static const double _comfortableWidth = 440;
   static const double _minWidth = 300;
 
-  late final TextEditingController _searchController;
-  final _searchFocus = FocusNode(debugLabel: 'Search');
-
-  /// Has the keyboard whenever nothing else on the page has it.
-  final _pageFocus = FocusNode(debugLabel: 'Home');
+  /// Has the keyboard whenever nothing else on the page has it. Tab skips it:
+  /// there is nothing to see or to press.
+  final _pageFocus = FocusNode(debugLabel: 'Home', skipTraversal: true);
 
   /// The width the user has given the player, if any.
   double? _chosenPlayerWidth;
 
   @override
-  void initState() {
-    super.initState();
-    // A foldable phone may have been opened during a search.
-    _searchController =
-        TextEditingController(text: ref.read(channelSearchQueryProvider));
-  }
-
-  @override
   void dispose() {
-    _searchController.dispose();
-    _searchFocus.dispose();
     _pageFocus.dispose();
     super.dispose();
   }
 
-  void _clearSearch() {
-    _searchController.clear();
-    ref.read(channelSearchQueryProvider.notifier).clear();
+  @override
+  bool closeSearch() {
+    if (!searchFocus.hasFocus && searchController.text.isEmpty) return false;
+    clearSearch();
+    _pageFocus.requestFocus();
+    return true;
+  }
+
+  /// To be called when there is no picture on this page any more. Otherwise the
+  /// next one, maybe much later, would start in fullscreen.
+  void _leaveFullscreen() {
+    if (ref.read(playerControllerProvider).isFullscreen) {
+      ref.read(playerControllerProvider.notifier).setFullscreen(false);
+    }
   }
 
   /// When a text field gives up the keyboard, it goes to the route above this
@@ -101,19 +100,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
     if (keyboard.isControlPressed && key == LogicalKeyboardKey.keyF) {
       // Behind the fullscreen video there is no field.
-      if (_searchFocus.parent == null) return false;
-      _searchFocus.requestFocus();
-      _searchController.selection = TextSelection(
+      if (searchFocus.parent == null) return false;
+      searchFocus.requestFocus();
+      searchController.selection = TextSelection(
         baseOffset: 0,
-        extentOffset: _searchController.text.length,
+        extentOffset: searchController.text.length,
       );
       return true;
     }
 
     if (key == LogicalKeyboardKey.escape) {
-      if (_searchFocus.hasFocus) {
-        _clearSearch();
-        _pageFocus.requestFocus();
+      if (searchFocus.hasFocus) {
+        closeSearch();
       } else if (!isFullscreen) {
         return false;
       } else if (ref.read(channelPanelOpenProvider)) {
@@ -126,7 +124,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
     // What is typed into the field is not meant for the player, and neither is
     // Ctrl+A.
-    if (_searchFocus.hasFocus ||
+    if (searchFocus.hasFocus ||
         keyboard.isControlPressed ||
         keyboard.isAltPressed ||
         keyboard.isMetaPressed ||
@@ -184,6 +182,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final isCasting =
         ref.watch(castControllerProvider.select((s) => s.isCasting));
 
+    ref.listen(castControllerProvider.select((s) => s.isCasting),
+        (_, isCasting) {
+      if (isCasting) _leaveFullscreen();
+    });
+    ref.listen(currentChannelProvider, (_, channel) {
+      if (channel == null) _leaveFullscreen();
+    });
+
     // Take the keyboard back from the search field, or Esc would do nothing in
     // fullscreen.
     ref.listen(playerControllerProvider.select((s) => s.isFullscreen), (_, _) {
@@ -203,20 +209,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       page = Scaffold(
         body: SafeArea(
           child: playlists.when(
-            loading: () => _buildColumns(
-              content: const SkeletonChannelGrid(),
-              hasPlayer: false,
-            ),
+            loading: () => _buildColumns(hasPlayer: hasChannel),
             error: (_, _) => AppErrorView(
               message: l10n.failedToLoadPlaylists,
               onRetry: () => ref.invalidate(playlistsProvider),
             ),
             data: (playlists) => playlists.isEmpty
                 ? _buildEmptyState(context)
-                : _buildColumns(
-                    content: const _Content(),
-                    hasPlayer: hasChannel,
-                  ),
+                : _buildColumns(hasPlayer: hasChannel),
           ),
         ),
       );
@@ -225,6 +225,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     return Focus(
       focusNode: _pageFocus,
       autofocus: true,
+      // Screen readers would take the whole page for one item.
+      includeSemantics: false,
       onKeyEvent: _onKeyEvent,
       onFocusChange: _onFocusChange,
       child: page,
@@ -234,7 +236,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   /// The page in up to three columns. The player keeps its place in the tree
   /// whatever happens to the width of the others: the video must not be mounted
   /// again.
-  Widget _buildColumns({required Widget content, required bool hasPlayer}) {
+  Widget _buildColumns({required bool hasPlayer}) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
@@ -251,22 +253,28 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         final playerWidth =
             min(wantedWidth, max(200.0, width - sidebarWidth - _minWidth));
 
+        // Each part is a group for Tab, or it would jump back and forth between
+        // them. The player has one of its own.
         return Row(
           children: [
-            CategorySidebar(
-              isNarrow: hasNarrowSidebar,
-              onSelected: _clearSearch,
+            FocusTraversalGroup(
+              child: CategorySidebar(
+                isNarrow: hasNarrowSidebar,
+                onSelected: clearSearch,
+              ),
             ),
             Expanded(
               child: Column(
                 children: [
-                  _Header(
-                    searchController: _searchController,
-                    searchFocus: _searchFocus,
-                    onSearchCleared: _clearSearch,
-                    onSearchLeft: _pageFocus.requestFocus,
+                  FocusTraversalGroup(
+                    child: _Header(
+                      searchController: searchController,
+                      searchFocus: searchFocus,
+                      onSearchCleared: clearSearch,
+                      onSearchLeft: _pageFocus.requestFocus,
+                    ),
                   ),
-                  Expanded(child: content),
+                  Expanded(child: FocusTraversalGroup(child: const _Content())),
                 ],
               ),
             ),
@@ -276,6 +284,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 child: Stack(
                   children: [
                     const Positioned.fill(child: PlayerScreen()),
+                    const Positioned.fill(child: PressShield()),
                     Positioned(
                       left: 0,
                       top: 0,
@@ -419,9 +428,7 @@ class _Content extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final isSearching =
-        ref.watch(channelSearchQueryProvider.select((q) => q.isNotEmpty));
-    if (isSearching) return const SearchResults();
+    if (ref.watch(isSearchingProvider)) return const SearchResults();
     final isToday = ref.watch(
         selectedGroupProvider.select((group) => group == todayFilterKey));
     return isToday ? const TodayView() : const ChannelGrid();
@@ -506,6 +513,7 @@ class _Header extends ConsumerWidget {
         isDense: true,
         constraints: BoxConstraints(minHeight: height),
         contentPadding: const EdgeInsets.symmetric(vertical: 10),
+        focusedBorder: focusedSearchBorder(context),
         hintText: isTouch
             ? l10n.searchTeamsAndChannels
             : l10n.searchTeamsAndChannelsCtrlF,
@@ -537,9 +545,9 @@ class _Title extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
-    final isSearching =
-        ref.watch(channelSearchQueryProvider.select((q) => q.isNotEmpty));
-    if (isSearching) return _texts(context, l10n.search, null);
+    if (ref.watch(isSearchingProvider)) {
+      return _texts(context, l10n.search, null);
+    }
 
     final group = ref.watch(selectedGroupProvider);
     if (group == todayFilterKey) {
@@ -603,7 +611,7 @@ class _DateLine extends ConsumerWidget {
     final updatedAt = ref.watch(
         activePlaylistProvider.select((playlist) => playlist?.lastRefresh));
     return _DetailLine([
-      DateFormat.MMMEd(l10n.localeName).format(now),
+      todayLabel(context, now),
       if (updatedAt != null && !isShort)
         l10n.listUpdated(updatedAt.relativeTime),
     ].join(', '));

@@ -82,8 +82,8 @@ class PlayerTitle extends ConsumerWidget {
 }
 
 /// The star of the channel that is playing.
-class FavoriteButton extends ConsumerWidget {
-  const FavoriteButton({super.key});
+class PlayerFavoriteButton extends ConsumerWidget {
+  const PlayerFavoriteButton({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {

@@ -12,9 +12,11 @@ import 'package:flowtv/presentation/widgets/channel_grid.dart';
 import 'package:flowtv/presentation/widgets/common/app_error_view.dart';
 import 'package:flowtv/presentation/widgets/common/skeleton.dart';
 import 'package:flowtv/presentation/widgets/today/event_card.dart';
+import 'package:flowtv/presentation/widgets/today/event_labels.dart';
 import 'package:flowtv/presentation/widgets/today/event_tile.dart';
 import 'package:flowtv/presentation/widgets/today/league_filter.dart';
 import 'package:flowtv/presentation/widgets/today/search_results.dart';
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -142,6 +144,20 @@ final _busyDay = [
     ),
 ];
 
+/// [event], also shown by a TV channel.
+SportEvent _onTv(SportEvent event, Channel channel) => SportEvent(
+      id: event.id,
+      league: event.league,
+      teams: event.teams,
+      title: event.title,
+      start: event.start,
+      end: event.end,
+      feeds: [
+        EventFeed(channel: channel, label: channel.name, isNetwork: true),
+        ...event.feeds,
+      ],
+    );
+
 final _espn = listedChannel(1, 'US: ESPN', epgId: 'espn', isFavorite: true);
 final _news = listedChannel(2, 'City News', isFavorite: true);
 final _bowlGame = testProgram(
@@ -188,6 +204,67 @@ void main() {
         expect(find.textContaining('LIVE'), findsNothing);
       });
     }
+
+    testWidgets('says the day where no heading does', (tester) async {
+      late BuildContext context;
+      await _pump(
+        tester,
+        Builder(builder: (c) {
+          context = c;
+          return const SizedBox();
+        }),
+        overrides: const [],
+      );
+      final saturday = DateTime(2026, 12, 26, 20);
+      final sundayNight = DateTime(2026, 12, 27, 1);
+      for (final (now, start, expected) in [
+        (saturday, DateTime(2026, 12, 26, 19), 'Started 7:00 PM'),
+        (saturday, DateTime(2026, 12, 26, 21), '9:00 PM'),
+        // Still tonight.
+        (saturday, DateTime(2026, 12, 27, 0, 30), '12:30 AM'),
+        (saturday, DateTime(2026, 12, 27, 4), 'Sun 4:00 AM'),
+        (saturday, DateTime(2026, 12, 27, 13), 'Sun 1:00 PM'),
+        (saturday, DateTime(2026, 12, 28, 0, 30), 'Mon 12:30 AM'),
+        (sundayNight, DateTime(2026, 12, 27, 2), '2:00 AM'),
+        (sundayNight, DateTime(2026, 12, 27, 13), 'Sun 1:00 PM'),
+      ]) {
+        expect(startLabel(context, start, now), expected);
+      }
+      expect(eventDetail(context, _raiders, testNow), 'NFL, started 7:00 PM');
+      expect(eventDetail(context, _packers, testNow), 'NFL, starts 9:00 PM');
+      expect(eventDetail(context, _bruins, testNow), 'NHL, starts Sun 1:00 PM');
+    });
+
+    testWidgets('leaves the day to the heading', (tester) async {
+      for (final compact in [false, true]) {
+        await _pump(
+          tester,
+          TodayView(compact: compact),
+          overrides: todayOverrides(events: [_bruins]),
+        );
+        expect(find.text('Tomorrow 1'), findsOneWidget);
+        expect(find.text('1:00 PM'), findsOneWidget);
+      }
+    });
+
+    testWidgets('follows a 24 hour clock', (tester) async {
+      tester.platformDispatcher.alwaysUse24HourFormatTestValue = true;
+      addTearDown(tester.platformDispatcher.clearAlwaysUse24HourTestValue);
+      await _pump(
+        tester,
+        const TodayView(),
+        overrides: todayOverrides(
+          events: _events,
+          channels: [_espn],
+          programs: [_bowlGame],
+        ),
+      );
+      expect(find.text('Started 19:00'), findsNWidgets(2));
+      expect(find.text('21:00'), findsOneWidget);
+      expect(find.text('Bowl game, until 21:00'), findsOneWidget);
+      expect(find.text('13:00'), findsOneWidget);
+      expect(find.textContaining('PM'), findsNothing);
+    });
 
     testWidgets('gives cards at least 280 and fills the width', (tester) async {
       await _pump(
@@ -397,24 +474,103 @@ void main() {
       expect(container.read(currentChannelProvider)?.id, 102);
     });
 
-    testWidgets('marks only the game that is on the TV channel now',
-        (tester) async {
-      SportEvent onEspn(SportEvent event) => SportEvent(
-            id: event.id,
-            league: event.league,
-            teams: event.teams,
-            title: event.title,
-            start: event.start,
-            end: event.end,
-            feeds: [
-              EventFeed(channel: _espn, label: 'ESPN', isNetwork: true),
-              ...event.feeds,
-            ],
-          );
+    testWidgets('leaves a TV channel that has moved on', (tester) async {
+      final next = testEvent(
+        'Dallas Cowboys',
+        'New York Giants',
+        start: testNow.subtract(const Duration(minutes: 10)),
+        firstChannel: 500,
+      );
       final container = await _pump(
         tester,
         const TodayView(),
-        overrides: todayOverrides(events: [onEspn(_raiders), onEspn(_packers)]),
+        overrides: todayOverrides(
+          events: [_onTv(_raiders, _espn), _onTv(next, _espn)],
+        ),
+      );
+      container.read(currentChannelProvider.notifier).select(_espn);
+      await tester.pump();
+      await tester.tap(find.text('Dallas Cowboys'));
+      await tester.pump(kDoubleTapTimeout);
+      expect(_watched(container), isEmpty);
+
+      await tester.tap(find.text('Las Vegas Raiders'));
+      await tester.pump();
+      expect(_watched(container), [100]);
+    });
+
+    testWidgets('waits on the TV channel for a game that comes later',
+        (tester) async {
+      final container = await _pump(
+        tester,
+        const TodayView(),
+        overrides: todayOverrides(events: [_onTv(_packers, _espn)]),
+      );
+      container.read(currentChannelProvider.notifier).select(_espn);
+      await tester.pump();
+      await tester.tap(find.text('Green Bay Packers'));
+      await tester.pump();
+      expect(_watched(container), isEmpty);
+    });
+
+    testWidgets('ignores the second click of a double click', (tester) async {
+      final container = await _pump(
+        tester,
+        // Like the home screen, where the player takes a part of the width.
+        Consumer(
+          builder: (context, ref, _) => Padding(
+            padding: EdgeInsets.only(
+              right: ref.watch(currentChannelProvider) == null ? 0 : 400,
+            ),
+            child: const TodayView(),
+          ),
+        ),
+        overrides: todayOverrides(events: _busyDay, channels: [_espn]),
+      );
+      final fifth = tester.getCenter(find.text('Visitors 4'));
+      await tester.tapAt(fifth);
+      await tester.pump(const Duration(milliseconds: 100));
+      final moved = tester.getRect(find.widgetWithText(EventCard, 'Visitors 4'));
+      expect(moved.contains(fifth), isFalse);
+      await tester.tapAt(fifth);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(_watched(container), [1004]);
+
+      // Another click opens the game that is there now.
+      await tester.pump(kDoubleTapTimeout);
+      await tester.tapAt(fifth);
+      await tester.pump();
+      expect(_watched(container), hasLength(2));
+    });
+
+    testWidgets('counts the clicks on games and channels together',
+        (tester) async {
+      final container = await _pump(
+        tester,
+        const TodayView(),
+        overrides: todayOverrides(events: _events, channels: [_espn]),
+      );
+      await tester.tap(find.text('ESPN'));
+      await tester.pump();
+      await tester.tap(find.text('Las Vegas Raiders'));
+      await tester.pump(kDoubleTapTimeout);
+      expect(_watched(container), [1]);
+
+      await tester.tap(find.text('Las Vegas Raiders'));
+      await tester.pump();
+      await tester.tap(find.text('ESPN'));
+      await tester.pump();
+      expect(_watched(container), [1, 100]);
+    });
+
+    testWidgets('marks only the game that is on the TV channel now',
+        (tester) async {
+      final container = await _pump(
+        tester,
+        const TodayView(),
+        overrides: todayOverrides(
+          events: [_onTv(_raiders, _espn), _onTv(_packers, _espn)],
+        ),
       );
       container.read(currentChannelProvider.notifier).select(_espn);
       await tester.pump();
@@ -462,6 +618,7 @@ void main() {
         // It would pause the player there.
         expect(heardByScreen, isEmpty);
 
+        await tester.pump(kDoubleTapTimeout);
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         await tester.pump();
@@ -488,6 +645,37 @@ void main() {
     });
   });
 
+  group('A row', () {
+    for (final (scale, isBeside) in [(1.0, true), (1.5, false)]) {
+      testWidgets('leaves room for the names, text scale $scale',
+          (tester) async {
+        await _pump(
+          tester,
+          const TodayView(compact: true),
+          size: _phone,
+          textScale: scale,
+          overrides: todayOverrides(events: [_raiders, _packers]),
+        );
+        final row = find.widgetWithText(EventTile, 'Las Vegas Raiders');
+        Rect rectOf(Finder finder) =>
+            tester.getRect(find.descendant(of: row, matching: finder));
+        final names = rectOf(find.byType(EventNames));
+        for (final detail in ['NFL', '6 feeds']) {
+          final rect = rectOf(find.text(detail));
+          expect(rect.left >= names.right, isBeside);
+          expect(rect.bottom <= names.top, !isBeside);
+        }
+        expect(
+          find.text(isBeside ? 'Started\n7:00 PM' : 'Started 7:00 PM'),
+          findsOneWidget,
+        );
+        // The letters of the test font are as wide as high, so the names take
+        // all they can get.
+        expect(names.width, isBeside ? greaterThan(175) : _phone.width - 32);
+      });
+    }
+  });
+
   group('Your channels', () {
     for (final compact in [false, true]) {
       testWidgets('shows what is on, compact: $compact', (tester) async {
@@ -511,6 +699,40 @@ void main() {
         await tester.pump();
       });
     }
+
+    testWidgets('uses the width if there are few', (tester) async {
+      Future<List<Rect>> cards(int count, double width) async {
+        final names = 'ABCDEFGHIJKL'.substring(0, count).split('');
+        await _pump(
+          tester,
+          const TodayView(),
+          size: Size(width, 900),
+          overrides: todayOverrides(channels: [
+            for (final (i, name) in names.indexed)
+              listedChannel(i, 'City News $name', isFavorite: true),
+          ]),
+        );
+        return [
+          for (final name in names)
+            tester.getRect(find.widgetWithText(Pressable, 'City News $name')),
+        ];
+      }
+
+      // As wide as they may get.
+      final five = await cards(5, 1920);
+      expect(five.map((card) => card.top).toSet(), hasLength(1));
+      expect(five.map((card) => card.width).toSet(), {294});
+      expect(five.first.left, 16);
+
+      final four = await cards(4, 1110);
+      expect(four.map((card) => card.top).toSet(), hasLength(1));
+      expect(four.last.right, 1094);
+
+      // No room for all of them in one row.
+      final twelve = await cards(12, 1280);
+      expect(twelve.map((card) => card.top).toSet(), hasLength(2));
+      expect(twelve[5].right, 1264);
+    });
 
     testWidgets('moves the progress on without an animation', (tester) async {
       final container = await _pump(
@@ -578,15 +800,60 @@ void main() {
       expect(container.read(selectedGroupProvider), isNull);
     });
 
+    testWidgets('lets the screen show the channels in its own way',
+        (tester) async {
+      var calls = 0;
+      final container = await _pump(
+        tester,
+        TodayView(compact: true, onShowAllChannels: () => calls++),
+        overrides: todayOverrides(channels: [_news]),
+      );
+      await tester.tap(find.text('All Channels'));
+      expect(calls, 1);
+      expect(container.read(selectedGroupProvider), todayFilterKey);
+    });
+
     testWidgets('shows placeholders while they are read', (tester) async {
       final overrides = [
         ...todayOverrides(),
         todayScheduleProvider.overrideWithValue(const AsyncLoading()),
       ];
-      await _pump(tester, const TodayView(), overrides: overrides);
-      expect(find.byType(SkeletonChannelGrid), findsOneWidget);
       await _pump(tester, const TodayView(compact: true), overrides: overrides);
       expect(find.byType(SkeletonList), findsOneWidget);
+
+      for (final (size, scale) in [
+        (_pc, 1.0),
+        (_pc, 1.5),
+        (const Size(330, 600), 1.0),
+      ]) {
+        await _pump(
+          tester,
+          const TodayView(),
+          size: size,
+          textScale: scale,
+          overrides: overrides,
+        );
+        final box = find.descendant(
+          of: find.byType(TodaySkeleton),
+          matching: find.byType(ShimmerBox),
+        );
+        final boxes = [
+          for (var i = 0; i < box.evaluate().length; i++)
+            tester.getRect(box.at(i)),
+        ];
+        await _pump(
+          tester,
+          const TodayView(),
+          size: size,
+          textScale: scale,
+          overrides: todayOverrides(events: _busyDay),
+        );
+        // Nothing moves when the games arrive.
+        for (final index in [0, 1]) {
+          final card = tester.getRect(find.byType(EventCard).at(index));
+          expect(boxes, contains(rectMoreOrLessEquals(card, epsilon: 1)));
+        }
+      }
     });
 
     testWidgets('can try again if the channels cannot be read', (tester) async {
@@ -665,7 +932,7 @@ void main() {
     final channels = [
       listedChannel(1, 'US: Raiders TV', group: 'Football', epgId: 'rtv'),
       listedChannel(2, 'City News', group: 'News'),
-      listedChannel(3, 'NFL 17: No Event Scheduled', group: 'Football'),
+      listedChannel(3, 'NFL 71: No Event Scheduled', group: 'Football'),
       listedChannel(4, 'Football Classics', group: 'Football'),
     ];
 
@@ -699,8 +966,13 @@ void main() {
       expect(find.byType(ChannelTile), findsNWidgets(7));
 
       await tester.tap(find.byType(EventCard));
-      await tester.pump();
+      await tester.pump(kDoubleTapTimeout);
       await tester.tap(find.text('US: Raiders TV'));
+      await tester.pump();
+      expect(_watched(container), [100, 1]);
+
+      // The second click of a double click.
+      await tester.tap(find.text('NFL 02'));
       await tester.pump();
       expect(_watched(container), [100, 1]);
     });
@@ -720,9 +992,22 @@ void main() {
       await search(tester, 'football', compact: true);
       expect(find.text('Channels 3'), findsOneWidget);
       expect(
-        tester.getTopLeft(find.text('NFL 17: No Event Scheduled')).dy,
+        tester.getTopLeft(find.text('NFL 71: No Event Scheduled')).dy,
         greaterThan(tester.getTopLeft(find.text('Football Classics')).dy),
       );
+    });
+
+    testWidgets('says on which day a game is', (tester) async {
+      await search(tester, 'bruins');
+      expect(
+        find.descendant(
+          of: find.byType(EventCard),
+          matching: find.text('Sun 1:00 PM'),
+        ),
+        findsOneWidget,
+      );
+      await search(tester, 'bruins', compact: true);
+      expect(find.text('Sun\n1:00 PM'), findsOneWidget);
     });
 
     testWidgets('leaves out the part without results', (tester) async {

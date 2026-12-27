@@ -20,6 +20,7 @@ import 'presentation/providers/connectivity_provider.dart';
 import 'presentation/providers/playlist_provider.dart';
 import 'presentation/providers/today_provider.dart';
 import 'presentation/screens/home/home_screen.dart';
+import 'presentation/screens/home/home_shared.dart';
 import 'presentation/screens/home/mobile_home_screen.dart';
 
 class FlowTVApp extends ConsumerStatefulWidget {
@@ -217,49 +218,11 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
     if (!Platform.isAndroid && !Platform.isIOS) {
       return const HomeScreen();
     }
-    // On mobile, use shortestSide so phones always stay on the mobile UI
-    // (even in landscape) while tablets/foldables get the desktop layout.
-    final home = Builder(
-      builder: (context) {
-        final shortestSide = MediaQuery.of(context).size.shortestSide;
-        if (shortestSide >= 600) {
-          return const HomeScreen();
-        }
-        return const MobileHomeScreen();
-      },
-    );
-
-    if (!Platform.isAndroid) return home;
-
     // Android: exiting while a video texture is alive crashes in the engine —
     // ImageReaderSurfaceProducer delivers leftover frames after FlutterJNI
-    // detaches (flutter/flutter#188300). Intercept back-at-root, release the
-    // native player (and its texture) first, then finish the activity.
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        // The players are conditional builds, not routes, so back has to undo
-        // them here, one step at a time: the channel list, fullscreen, the
-        // player, then the app.
-        if (ref.read(channelPanelOpenProvider)) {
-          ref.read(channelPanelOpenProvider.notifier).close();
-          return;
-        }
-        if (ref.read(playerControllerProvider).isFullscreen) {
-          ref.read(playerControllerProvider.notifier).setFullscreen(false);
-          return;
-        }
-        final currentChannel = ref.read(currentChannelProvider);
-        if (currentChannel != null) {
-          ref.read(playerControllerProvider.notifier).stop();
-          ref.read(currentChannelProvider.notifier).select(null);
-          return;
-        }
-        _exitAfterPlayerShutdown();
-      },
-      child: home,
-    );
+    // detaches (flutter/flutter#188300). Release the native player (and its
+    // texture) first, then finish the activity.
+    return TouchHome(onExit: _exitAfterPlayerShutdown);
   }
 
   bool _exiting = false;
@@ -289,6 +252,55 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
       AppLogger.warning('Player shutdown on exit failed: $e');
     }
     await SystemNavigator.pop();
+  }
+}
+
+/// The home screen of phones and tablets, with their back button.
+class TouchHome extends ConsumerStatefulWidget {
+  const TouchHome({super.key, required this.onExit});
+
+  /// Called when back is pressed and there is nothing left to close.
+  final VoidCallback onExit;
+
+  @override
+  ConsumerState<TouchHome> createState() => _TouchHomeState();
+}
+
+class _TouchHomeState extends ConsumerState<TouchHome> {
+  final _home = GlobalKey<HomeSearch>();
+
+  /// The search and the players are no routes, so back has to undo them here, one
+  /// step at a time. Next to the player of a tablet the search comes first:
+  /// closing it interrupts nothing. Returns whether there was anything to undo.
+  bool _goBack() {
+    final player = ref.read(playerControllerProvider.notifier);
+    if (ref.read(channelPanelOpenProvider)) {
+      ref.read(channelPanelOpenProvider.notifier).close();
+      return true;
+    }
+    if (ref.read(playerControllerProvider).isFullscreen) {
+      player.setFullscreen(false);
+      return true;
+    }
+    if (_home.currentState?.closeSearch() ?? false) return true;
+    if (ref.read(currentChannelProvider) == null) return false;
+    player.stop();
+    ref.read(currentChannelProvider.notifier).select(null);
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // The shortest side, so phones always stay on the mobile UI (even in
+    // landscape) while tablets/foldables get the desktop layout.
+    final isPhone = MediaQuery.sizeOf(context).shortestSide < 600;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !_goBack()) widget.onExit();
+      },
+      child: isPhone ? MobileHomeScreen(key: _home) : HomeScreen(key: _home),
+    );
   }
 }
 

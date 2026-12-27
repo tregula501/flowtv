@@ -270,15 +270,6 @@ class EpgRepository {
         .getSingleOrNull();
   }
 
-  /// All programs that overlap a time range, again each time the guide changes.
-  Stream<List<EpgProgram>> watchPrograms(DateTime from, DateTime to) =>
-      (_db.select(_db.epgPrograms)
-            ..where((t) =>
-                t.startTime.isSmallerThanValue(to) &
-                t.endTime.isBiggerThanValue(from))
-            ..orderBy([(t) => OrderingTerm.asc(t.startTime)]))
-          .watch();
-
   /// Get all programs for a time range (for EPG grid)
   Future<Map<String, List<EpgProgram>>> getProgramsForTimeRange(
     DateTime from,

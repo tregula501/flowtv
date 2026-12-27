@@ -7,7 +7,10 @@ class ChannelPanelNotifier extends Notifier<bool> {
 
   void toggle() => state = !state;
 
-  void close() => state = false;
+  /// Players call this when they go away, which may be with the whole app.
+  void close() {
+    if (ref.mounted) state = false;
+  }
 }
 
 final channelPanelOpenProvider =

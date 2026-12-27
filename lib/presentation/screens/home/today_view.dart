@@ -15,10 +15,13 @@ import '../../widgets/today/your_channels.dart';
 
 /// The start screen: what is on now, the user's channels, what comes later.
 class TodayView extends ConsumerWidget {
-  const TodayView({super.key, this.compact = false});
+  const TodayView({super.key, this.compact = false, this.onShowAllChannels});
 
   /// Rows instead of cards, for phones.
   final bool compact;
+
+  /// How to get to the list of all channels. Without it, that list is selected.
+  final VoidCallback? onShowAllChannels;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -36,7 +39,7 @@ class TodayView extends ConsumerWidget {
 
     final all = schedule.value;
     if (all == null) {
-      return compact ? const SkeletonList() : const SkeletonChannelGrid();
+      return compact ? const SkeletonList() : const TodaySkeleton();
     }
     final counts = all.counts;
     final hasFilter = counts.length > 1;
@@ -58,7 +61,12 @@ class TodayView extends ConsumerWidget {
             ),
           ),
         if (all.isEmpty)
-          const SliverToBoxAdapter(child: _NoGames())
+          SliverToBoxAdapter(
+            child: _NoGames(
+              onShowAllChannels: onShowAllChannels ??
+                  () => ref.read(selectedGroupProvider.notifier).select(null),
+            ),
+          )
         else ...[
           SliverHeading(
             l10n.onNow,
@@ -95,7 +103,11 @@ class TodayView extends ConsumerWidget {
             count: shown.tomorrow.length,
             compact: compact,
           ),
-          SliverEvents(events: shown.tomorrow, compact: compact),
+          SliverEvents(
+            events: shown.tomorrow,
+            compact: compact,
+            showDay: false,
+          ),
         ],
         const SliverPadding(padding: EdgeInsets.only(bottom: 16)),
       ],
@@ -121,12 +133,65 @@ class TodayView extends ConsumerWidget {
   }
 }
 
-/// Instead of the events, for a playlist that mentions none.
-class _NoGames extends ConsumerWidget {
-  const _NoGames();
+/// Where the buttons and cards of [TodayView] will be, while it is loading.
+class TodaySkeleton extends StatelessWidget {
+  const TodaySkeleton({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
+    final headingHeight = MediaQuery.textScalerOf(context).scale(16) * 1.35;
+    return Skeleton(
+      child: CustomScrollView(
+        physics: const NeverScrollableScrollPhysics(),
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+            sliver: SliverToBoxAdapter(
+              child: Row(
+                spacing: 8,
+                children: [
+                  for (var i = 0; i < 5; i++)
+                    const Flexible(
+                      child: ShimmerBox(width: 76, height: 36, borderRadius: 9),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+            sliver: SliverToBoxAdapter(
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: ShimmerBox(width: 96, height: headingHeight),
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            sliver: SliverGrid.builder(
+              gridDelegate: MinWidthGridDelegate(
+                minWidth: 280,
+                height: EventCard.heightIn(context),
+              ),
+              itemCount: 12,
+              itemBuilder: (_, _) => const ShimmerBox(borderRadius: 12),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Instead of the events, for a playlist that mentions none.
+class _NoGames extends StatelessWidget {
+  const _NoGames({required this.onShowAllChannels});
+
+  final VoidCallback onShowAllChannels;
+
+  @override
+  Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
     final muted = FlowColors.of(context).muted;
@@ -153,8 +218,7 @@ class _NoGames extends ConsumerWidget {
               minimumSize: const Size(0, 48),
               visualDensity: VisualDensity.standard,
             ),
-            onPressed: () =>
-                ref.read(selectedGroupProvider.notifier).select(null),
+            onPressed: onShowAllChannels,
             child: Text(l10n.allChannels),
           ),
         ],

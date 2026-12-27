@@ -311,6 +311,38 @@ void main() {
       expect(league('NHL: $tail :Sportsnet+ 07'), League.nhl);
     });
 
+    test('college basketball of the women', () {
+      const game = 'Duke vs Iowa (12.27 1:00PM ET)';
+      bool isWomens(String name, {String? group}) {
+        final event = read(name, group: group)!;
+        expect(event.league, League.ncaab, reason: name);
+        return event.isWomens;
+      }
+
+      for (final name in [
+        'NCAAW 01: $game', 'NCAA W 01: $game', 'NCAAWBB 01: $game',
+        'WCBB 01: $game', "NCAA Women's Basketball 01: $game",
+        "CBB 01 | Women's | $game", 'CBB 01: Duke (W) vs Iowa (W) 12/27 1PM ET',
+        'NCAAB 01: Duke Women vs Iowa Women 12/27 1PM ET', //
+      ]) {
+        expect(isWomens(name), isTrue, reason: name);
+      }
+      for (final name in [
+        'NCAAB 01: $game', 'NCAAM 01: $game', 'CBB 01: $game',
+        "NCAA Men's Basketball 01: $game", //
+      ]) {
+        expect(isWomens(name), isFalse, reason: name);
+      }
+      const women = "NCAA Women's Basketball";
+      expect(isWomens('ESPN+ 01: $game', group: women), isTrue);
+      expect(isWomens('NCAAM 01: $game', group: women), isFalse);
+      expect(
+          isWomens('CBB 01: $game', group: "College Basketball Men's & Women's"),
+          isFalse);
+      // Leagues of their own.
+      expect(read('WNBA 01: Aces vs Sky (W) 12/27 1PM ET')!.isWomens, isFalse);
+    });
+
     test('a category of several leagues says nothing', () {
       expect(
           league('ESPN+ 01: Duke vs Iowa 12/27 1PM ET', group: 'NBA, NHL, NFL'),
@@ -367,7 +399,7 @@ void main() {
       expect(slot('NHL: Oilers vs Kings @ Dec 27 9:00 PM :Sportsnet+  07'),
           'Sportsnet+ 07');
       expect(slot('NFL  | 14   4:25pm 49ers at Colts'), 'NFL 14');
-      expect(slot('US (UFC 02) | Smith vs Jones (2026 12 29 21:00:00)'), 'UFC 02');
+      expect(slot('US (UFC 72) | Smith vs Jones (2026 12 29 21:00:00)'), 'UFC 72');
       expect(slot('USA | NFL Game 03ⓧ: Bears @ Jets | 12/27 1PM'), 'NFL Game 03');
       expect(slot('Fútbol 01: América vs. Águilas 27 dic 20:00'), 'Fútbol 01');
       // Never call it live: nobody knows.
@@ -412,6 +444,7 @@ void main() {
         'BBC 1', 'ESPN 2', 'Sky Sports 1', 'Fox 5', 'Channel 4', 'Channel 10',
         'ABC 13', 'TNT Sports 1', 'Canal+ 1', 'NBA TV', 'Seinfeld 24/7',
         'BBC 1 24/7', 'TV 2', 'DAZN LaLiga 2', 'News 12', '', ' ', //
+        'Sky Sports Main Event 1',
       ]) {
         expect(isIdleSlot(name), isFalse, reason: name);
       }
@@ -420,11 +453,11 @@ void main() {
 
   test('channels that wait for an event', () {
     for (final name in [
-      'NFL 17: No Event Scheduled', 'MLB 02 :', 'NFL 21 : Offline', 'HBO 03:',
-      ':NCAAB  08', 'PPV EVENT 01', 'PPV03 |', 'VIX+ 02 |', 'UFC 01', 'NBA 9',
-      'LIVE EVENT 34', 'EPL 4K 01', 'ESPN+ 37', 'CBB 07: EVENT TBA', 'NFL 05: TBA',
-      'Football Event 09ⓧ: No Scheduled Event', 'WTA 03: No live court',
-      'US (UFC 20) |  (2098 12 31 08:00:02)', 'LIGA 03: Sin evento', //
+      'NFL 71: No Event Scheduled', 'MLB 62 :', 'NFL 74 : Offline', 'Arena 03:',
+      ':CBB  88', 'BOUT EVENT 61', 'PPV63 |', 'Arena+ 02 |', 'UFC 71', 'NBA 9',
+      'LIVE EVENT 84', 'EPL 4K 71', 'ESPN+ 37', 'CBB 07: EVENT TBA', 'NFL 05: TBA',
+      'Football Event 09ⓧ: No Scheduled Event', 'ATP 73: No live court',
+      'US (UFC 70) |  (2097 11 30 09:00:05)', 'LIGA 03: Sin evento', //
     ]) {
       expect(isIdleSlot(name), isTrue, reason: name);
       expect(read(name), isNull, reason: name);
@@ -436,7 +469,7 @@ void main() {
 
   test('channels that are there for events', () {
     for (final name in [
-      'NFL 17: No Event Scheduled', 'NFL 17: Colts vs Texans', 'MLB 02 :',
+      'NFL 71: No Event Scheduled', 'NFL 17: Colts vs Texans', 'MLB 62 :',
       'LMP 02 | 8 PM ET | Leones vs Tigres', 'LIVE EVENT 26   Main Stage',
       'US (UFC 02) | Smith vs Jones (2026 12 29 21:00:00)', 'ESPN+ 37: Show',
       'US: PPV 03 | Smith vs Jones', 'Football Event 04ⓧ: Lille vs Nice', //
@@ -446,8 +479,24 @@ void main() {
     for (final name in [
       'BBC 1', 'ESPN 2', 'ABC 13: World News', 'Channel 10 HD', 'NBA TV', '',
       'Seinfeld 24/7', 'Sky Sports 1: Golf', 'CBS 2 (KCBS) Los Angeles', //
+      'Sky Sports Main Event 2: Golf',
     ]) {
       expect(isEventChannel(name), isFalse, reason: name);
+    }
+  });
+
+  test('a channel with a guide needs more than a number to be one of them', () {
+    for (final name in ['Sky Sports 01', 'TSN 05', 'Eurosport 02', 'UFC 71']) {
+      expect(isIdleSlot(name), isTrue, reason: name);
+      expect(isIdleSlot(name, guideId: ''), isTrue, reason: name);
+      expect(isIdleSlot(name, guideId: 'a.tv'), isFalse, reason: name);
+      expect(isEventChannel('$name: Golf'), isTrue, reason: name);
+      expect(isEventChannel('$name: Golf', guideId: 'a.tv'), isFalse,
+          reason: name);
+    }
+    for (final name in ['NFL 71: No Event Scheduled', 'MLB 62 :', ':CBB  88']) {
+      expect(isIdleSlot(name, guideId: 'a.tv'), isTrue, reason: name);
+      expect(isEventChannel(name, guideId: 'a.tv'), isTrue, reason: name);
     }
   });
 

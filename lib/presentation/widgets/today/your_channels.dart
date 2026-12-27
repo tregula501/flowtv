@@ -67,8 +67,13 @@ class SliverYourChannels extends ConsumerWidget {
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             sliver: SliverGrid.builder(
-              gridDelegate:
-                  MinWidthGridDelegate(minWidth: width, height: height),
+              // A few channels get wider cards, for the name of the program.
+              gridDelegate: MinWidthGridDelegate(
+                minWidth: width,
+                maxWidth: 1.5 * width,
+                maxColumns: channels.length,
+                height: height,
+              ),
               itemCount: channels.length,
               itemBuilder: (_, index) => card(index),
             ),
@@ -94,7 +99,10 @@ class _ChannelCard extends ConsumerWidget {
     );
 
     return Pressable(
-      onTap: () => ref.read(watchControllerProvider).watch(channel),
+      onTap: () {
+        if (!ref.read(pageClicksProvider).accepts()) return;
+        ref.read(watchControllerProvider).watch(channel);
+      },
       isSelected: isPlaying ? true : null,
       color: isPlaying ? colors.selected : colors.card,
       border: BorderSide(color: isPlaying ? colors.accent : colors.cardBorder),
@@ -190,7 +198,7 @@ String programDetail(
   return saysNothing ? l10n.untilTime(time) : l10n.programUntil(title, time);
 }
 
-/// The logo of a channel on a plate, or its initials.
+/// The logo of a channel on a plate, or a placeholder.
 class ChannelLogo extends StatelessWidget {
   const ChannelLogo({super.key, required this.channel});
 
@@ -204,7 +212,7 @@ class ChannelLogo extends StatelessWidget {
         width: 52,
         height: 38,
         child: url.isEmpty
-            ? _initials()
+            ? _placeholder()
             : CachedNetworkImage(
                 imageUrl: url,
                 fadeInDuration: context.reduceMotion
@@ -213,7 +221,7 @@ class ChannelLogo extends StatelessWidget {
                 imageBuilder: (context, image) =>
                     _plate(context, Image(image: image, fit: BoxFit.contain)),
                 placeholder: (context, _) => _plate(context, null),
-                errorWidget: (_, _, _) => _initials(),
+                errorWidget: (_, _, _) => _placeholder(),
               ),
       ),
     );
@@ -228,9 +236,5 @@ class ChannelLogo extends StatelessWidget {
         child: logo,
       );
 
-  Widget _initials() => ChannelLetterAvatar(
-        name: channel.name,
-        borderRadius: BorderRadius.circular(8),
-        fontSize: 13,
-      );
+  Widget _placeholder() => ChannelPlaceholder(channel: channel, fontSize: 13);
 }

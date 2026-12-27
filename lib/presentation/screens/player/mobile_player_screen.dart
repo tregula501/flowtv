@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,13 +12,13 @@ import '../../../domain/entities/sport_event.dart';
 import '../../../domain/services/event_names.dart' show isIdleSlot;
 import '../../../l10n/app_localizations.dart';
 import '../../providers/cast_provider.dart';
-import '../../providers/channel_panel_provider.dart';
 import '../../providers/channel_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/today_provider.dart';
 import '../../providers/watch_controller.dart';
 import '../../widgets/cast_button.dart';
 import '../../widgets/cast_overlay.dart';
+import '../../widgets/common/press_shield.dart';
 import '../../widgets/today/channel_panel.dart';
 import '../../widgets/today/feed_bar.dart';
 import '../../widgets/today/player_title.dart';
@@ -87,15 +86,28 @@ class _MobilePlayerScreenState extends ConsumerState<MobilePlayerScreen>
   // Channel switching
   // ------------------------------------------------------------------
 
+  /// An event that should be over, but that the user has watched. Kept, so that
+  /// swiping leads back to it.
+  SportEvent? _overtime;
+
   /// Go on (+1) or back (-1): through the events that are on while watching one
   /// of them, otherwise through the channels. Wraps around at the ends.
   void _switchChannel(int direction) {
     final onNow =
         ref.read(todayScheduleProvider).value?.onNow ?? const <SportEvent>[];
-    final currentId = ref.read(currentEventProvider)?.id;
-    final index = onNow.indexWhere((event) => event.id == currentId);
-    if (index != -1 && onNow.length > 1) {
-      final next = onNow[(index + direction) % onNow.length];
+    final current = ref.read(currentEventProvider);
+    final hasStarted =
+        current != null && !current.start.isAfter(ref.read(nowProvider));
+    // It may go on for longer than expected.
+    if (hasStarted && !onNow.contains(current)) _overtime = current;
+    final overtime = _overtime;
+    final events = [
+      if (overtime != null && !onNow.contains(overtime)) overtime,
+      ...onNow,
+    ];
+    final index = events.indexWhere((event) => event.id == current?.id);
+    if (index != -1 && events.length > 1) {
+      final next = events[(index + direction) % events.length];
       openEvent(ref, next);
       _showSwitchOverlay(next.title);
       return;
@@ -117,17 +129,21 @@ class _MobilePlayerScreenState extends ConsumerState<MobilePlayerScreen>
     );
   }
 
-  /// The next channel in [direction] that is not waiting for an event.
+  /// The next channel in [direction] that is not waiting for an event: in the
+  /// list the user has picked or, if the channel was opened from somewhere else,
+  /// among all of them.
   Channel? _channelAfterCurrent(int direction) {
-    // Use the same list the channel-list tab shows (respects search/filter)
-    final channels = ref.read(searchedChannelsProvider);
     final currentId = ref.read(currentChannelProvider)?.id;
-    final from = channels.indexWhere((c) => c.id == currentId);
-    if (from == -1) return null;
-
-    for (var steps = 1; steps < channels.length; steps++) {
-      final channel = channels[(from + direction * steps) % channels.length];
-      if (!isIdleSlot(channel.name)) return channel;
+    for (final channels in [
+      ref.read(searchedChannelsProvider),
+      ref.read(channelsProvider).value ?? const <Channel>[],
+    ]) {
+      final from = channels.indexWhere((c) => c.id == currentId);
+      if (from == -1) continue;
+      for (var steps = 1; steps < channels.length; steps++) {
+        final channel = channels[(from + direction * steps) % channels.length];
+        if (!isIdleSlot(channel.name, guideId: channel.epgId)) return channel;
+      }
     }
     return null;
   }
@@ -155,66 +171,13 @@ class _MobilePlayerScreenState extends ConsumerState<MobilePlayerScreen>
 
   @override
   Widget build(BuildContext context) {
-    final isListOpen = ref.watch(channelPanelOpenProvider);
-
     return Scaffold(
       backgroundColor: Colors.black,
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final Size(:width, :height) = constraints.biggest;
-          final isLandscape = width > height;
-          // The channel list comes up like a sheet or, where there is no height
-          // to spare, at the side. The video makes room for it in one jump.
-          final sideWidth = isListOpen && isLandscape
-              ? min(
-                  channelPanelWidth + MediaQuery.paddingOf(context).right,
-                  width * 0.55,
-                )
-              : 0.0;
-          final sheetHeight = isListOpen && !isLandscape ? height * 0.55 : 0.0;
-
-          return Stack(
-            fit: StackFit.expand,
-            children: [
-              Positioned(
-                left: 0,
-                top: 0,
-                right: sideWidth,
-                bottom: sheetHeight,
-                child: MediaQuery.removePadding(
-                  context: context,
-                  removeRight: isListOpen && isLandscape,
-                  removeBottom: isListOpen && !isLandscape,
-                  child: Consumer(
-                    builder: (context, ref, _) => _buildPlayer(context, ref),
-                  ),
-                ),
-              ),
-              if (isListOpen)
-                Positioned(
-                  left: isLandscape ? null : 0,
-                  top: isLandscape ? 0 : null,
-                  right: 0,
-                  bottom: 0,
-                  width: isLandscape ? sideWidth : null,
-                  height: isLandscape ? null : sheetHeight,
-                  child: MediaQuery.removePadding(
-                    context: context,
-                    removeLeft: isLandscape,
-                    removeTop: !isLandscape,
-                    child: ClipRRect(
-                      borderRadius: isLandscape
-                          ? BorderRadius.zero
-                          : const BorderRadius.vertical(
-                              top: Radius.circular(16),
-                            ),
-                      child: keepsControls(child: const ChannelPanel()),
-                    ),
-                  ),
-                ),
-            ],
-          );
-        },
+      body: PlayerWithChannelList(
+        player: Consumer(
+          builder: (context, ref, _) => _buildPlayer(context, ref),
+        ),
+        list: keepsControls(child: const ChannelPanel()),
       ),
     );
   }
@@ -354,7 +317,11 @@ class _MobilePlayerScreenState extends ConsumerState<MobilePlayerScreen>
               duration:
                   context.reduceMotion ? Duration.zero : MotionTokens.fast,
               child: isCasting
-                  ? _buildCastOverlay(ref, channel, mediaPadding)
+                  // Or it would be no larger than its texts.
+                  ? SizedBox.expand(
+                      key: const ValueKey('cast'),
+                      child: _buildCastOverlay(ref, channel, mediaPadding),
+                    )
                   : const SizedBox.shrink(key: ValueKey('no-cast')),
             ),
           ),
@@ -375,6 +342,7 @@ class _MobilePlayerScreenState extends ConsumerState<MobilePlayerScreen>
         // Over the bars: on a small screen they come close to each other,
         // and the button to try again has to stay free.
         if (!isCasting) const PlayerStatus(),
+        const PressShield(),
       ],
     );
   }
@@ -386,7 +354,6 @@ class _MobilePlayerScreenState extends ConsumerState<MobilePlayerScreen>
   ) {
     final castState = ref.watch(castControllerProvider);
     return CastOverlay(
-      key: const ValueKey('cast'),
       deviceName: castState.connectedDevice?.name ?? '',
       playbackState: castState.playbackState,
       failure: castState.failure,
@@ -455,8 +422,8 @@ class _TopBar extends StatelessWidget {
           ),
           const SizedBox(width: 4),
           const Expanded(child: PlayerTitle(overVideo: true)),
-          const FavoriteButton(),
-          const CastButton(),
+          const PlayerFavoriteButton(),
+          const CastButton(iconColor: Colors.white),
         ],
       ),
     );

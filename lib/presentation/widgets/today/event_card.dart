@@ -7,11 +7,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/themes/flow_colors.dart';
 import '../../../domain/entities/sport_event.dart';
 import '../../../l10n/app_localizations.dart';
-import '../../providers/channel_provider.dart';
 import '../../providers/today_provider.dart';
-import '../../providers/watch_controller.dart';
 import 'event_labels.dart';
 import 'event_tile.dart';
+import 'feed_bar.dart' show DoubleClickFilter, openEvent;
 
 /// Line height of the texts on a card. Fixed, so that the height of a card can
 /// be told from the text size.
@@ -25,12 +24,16 @@ class EventCard extends StatelessWidget {
     required this.now,
     required this.onTap,
     this.isPlaying = false,
+    this.showDay = true,
   });
 
   final SportEvent event;
   final DateTime now;
   final VoidCallback onTap;
   final bool isPlaying;
+
+  /// See [startLabel].
+  final bool showDay;
 
   /// The same for all cards: 128, or more if the user has made texts larger.
   static double heightIn(BuildContext context) {
@@ -82,7 +85,7 @@ class EventCard extends StatelessWidget {
                     constraints: BoxConstraints(
                       maxWidth: max(0, constraints.maxWidth - 31),
                     ),
-                    child: _start(context, l10n),
+                    child: _start(context),
                   ),
                 ],
               ),
@@ -108,11 +111,11 @@ class EventCard extends StatelessWidget {
     );
   }
 
-  Widget _start(BuildContext context, AppLocalizations l10n) {
-    final time = timeLabel(context, event.start);
+  Widget _start(BuildContext context) {
+    final label = startLabel(context, event.start, now, showDay: showDay);
     if (event.start.isAfter(now)) {
       return Text(
-        time,
+        label,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
@@ -135,7 +138,7 @@ class EventCard extends StatelessWidget {
         const SizedBox(width: 6),
         Flexible(
           child: Text(
-            l10n.startedAt(time),
+            label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
@@ -151,12 +154,25 @@ class EventCard extends StatelessWidget {
   }
 }
 
+/// For everything on a page that opens a channel. The player that opens next to
+/// the page moves all of it, and the second click of a double click would hit
+/// something else.
+final pageClicksProvider = Provider((ref) => DoubleClickFilter());
+
 /// Events as cards or, on a phone, as rows. Pressing one opens it.
 class SliverEvents extends StatelessWidget {
-  const SliverEvents({super.key, required this.events, this.compact = false});
+  const SliverEvents({
+    super.key,
+    required this.events,
+    this.compact = false,
+    this.showDay = true,
+  });
 
   final List<SportEvent> events;
   final bool compact;
+
+  /// See [startLabel].
+  final bool showDay;
 
   @override
   Widget build(BuildContext context) {
@@ -183,14 +199,21 @@ class SliverEvents extends StatelessWidget {
         key: ValueKey(events[index].id),
         event: events[index],
         compact: compact,
+        showDay: showDay,
       );
 }
 
 class _Event extends ConsumerWidget {
-  const _Event({super.key, required this.event, required this.compact});
+  const _Event({
+    super.key,
+    required this.event,
+    required this.compact,
+    required this.showDay,
+  });
 
   final SportEvent event;
   final bool compact;
+  final bool showDay;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -206,6 +229,7 @@ class _Event extends ConsumerWidget {
         now: now,
         isPlaying: isPlaying,
         showFeedCount: true,
+        showDay: showDay,
         onTap: () => _open(ref),
       );
     }
@@ -213,14 +237,13 @@ class _Event extends ConsumerWidget {
       event: event,
       now: now,
       isPlaying: isPlaying,
+      showDay: showDay,
       onTap: () => _open(ref),
     );
   }
 
   void _open(WidgetRef ref) {
-    // Keep the feed the user has chosen.
-    if (event.feedIndexOf(ref.read(currentChannelProvider)?.id) != -1) return;
-    ref.read(watchControllerProvider).watch(event.feeds.first.channel);
+    if (ref.read(pageClicksProvider).accepts()) openEvent(ref, event);
   }
 }
 
@@ -275,29 +298,44 @@ class SliverHeading extends StatelessWidget {
   }
 }
 
-/// As many columns as fit when each gets at least [minWidth], all rows [height]
-/// high.
+/// As many columns as fit when each gets at least [minWidth], but no more than
+/// [maxColumns], all rows [height] high.
 class MinWidthGridDelegate extends SliverGridDelegate {
-  const MinWidthGridDelegate({required this.minWidth, required this.height});
+  const MinWidthGridDelegate({
+    required this.minWidth,
+    required this.height,
+    this.maxWidth = double.infinity,
+    this.maxColumns,
+  });
 
   static const _spacing = 12.0;
 
   final double minWidth;
   final double height;
 
+  /// Of a column. What is left of the row stays empty.
+  final double maxWidth;
+  final int? maxColumns;
+
   @override
   SliverGridLayout getLayout(SliverConstraints constraints) {
-    final columns =
-        (constraints.crossAxisExtent + _spacing) ~/ (minWidth + _spacing);
+    final width = constraints.crossAxisExtent;
+    final fitting = max(1, (width + _spacing) ~/ (minWidth + _spacing));
+    final columns = min(fitting, maxColumns ?? fitting);
     return SliverGridDelegateWithFixedCrossAxisCount(
-      crossAxisCount: max(1, columns),
+      crossAxisCount: columns,
       mainAxisExtent: height,
       mainAxisSpacing: _spacing,
       crossAxisSpacing: _spacing,
-    ).getLayout(constraints);
+    ).getLayout(constraints.copyWith(
+      crossAxisExtent: min(width, columns * (maxWidth + _spacing) - _spacing),
+    ));
   }
 
   @override
   bool shouldRelayout(MinWidthGridDelegate oldDelegate) =>
-      oldDelegate.minWidth != minWidth || oldDelegate.height != height;
+      oldDelegate.minWidth != minWidth ||
+      oldDelegate.height != height ||
+      oldDelegate.maxWidth != maxWidth ||
+      oldDelegate.maxColumns != maxColumns;
 }

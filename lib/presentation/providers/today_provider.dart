@@ -172,8 +172,9 @@ class ListedChannels {
   int get hashCode => channels.length;
 }
 
-/// The events that were found in the channels of a playlist.
-typedef _Built = ({int? playlistId, List<SportEvent> events});
+/// The events that were found in the channels of a playlist, and the channels
+/// whose event is over.
+typedef _Built = ({int? playlistId, List<SportEvent> events, Set<int> finished});
 
 /// Off the main thread: it takes a second for a long list on a tablet.
 ///
@@ -192,7 +193,11 @@ final _builtEventsProvider = FutureProvider<_Built?>((ref) async {
   final guide = ref.watch(_broadcastsProvider.select((guide) => guide.value));
   if (isStarting || listed == null || guide == null) return null;
   if (listed.channels.isEmpty) {
-    return (playlistId: playlist.id, events: const <SportEvent>[]);
+    return (
+      playlistId: playlist.id,
+      events: const <SportEvent>[],
+      finished: const <int>{},
+    );
   }
 
   // A new list arrives in pieces: the channels, the time, the guide for them.
@@ -201,14 +206,14 @@ final _builtEventsProvider = FutureProvider<_Built?>((ref) async {
   await Future<void>.delayed(const Duration(milliseconds: 50));
   if (isOutdated) return null;
 
-  final events = await _build((
+  final (:events, :finished) = await _build((
     channels: listed.channels,
     programs: guide.programs,
     now: guide.hour,
     listedAt: playlist.listedAt,
   ));
-  return (playlistId: playlist.id, events: events);
-});
+  return (playlistId: playlist.id, events: events, finished: finished);
+}, name: 'builtEvents');
 
 typedef _Input = ({
   List<Channel> channels,
@@ -218,14 +223,22 @@ typedef _Input = ({
 });
 
 /// A function of its own, so that nothing but [input] goes to the isolate.
-Future<List<SportEvent>> _build(_Input input) => Isolate.run(
-      () => buildEvents(
-        channels: input.channels,
-        programs: input.programs,
-        now: input.now,
-        listedAt: input.listedAt,
-      ),
-    );
+Future<({List<SportEvent> events, Set<int> finished})> _build(_Input input) =>
+    Isolate.run(() => (
+          events: buildEvents(
+            channels: input.channels,
+            programs: input.programs,
+            now: input.now,
+            listedAt: input.listedAt,
+          ),
+          finished: finishedChannels(input.channels, input.now),
+        ));
+
+/// The channels whose name still mentions an event that is over, by id. Looked
+/// up once an hour.
+final finishedChannelIdsProvider = Provider<Set<int>>((ref) =>
+    ref.watch(_builtEventsProvider.select((built) => built.value?.finished)) ??
+    const {});
 
 /// The events with their channels as they are stored now, or null if there is no
 /// list for this playlist yet. Keeps the last one while a new one is made.
@@ -353,11 +366,21 @@ SportEvent? eventOn(
 }
 
 /// The event the user is watching, or null if it is a regular channel.
-final currentEventProvider = Provider<SportEvent?>((ref) => eventOn(
-      ref.watch(currentChannelProvider),
-      ref.watch(eventsByChannelProvider),
-      ref.watch(nowProvider),
-    ));
+///
+/// Its end is only an estimate, and a game can go into overtime. So a channel
+/// that is only used for events keeps the last one until the next one starts. A
+/// TV channel goes on with something else.
+final currentEventProvider = Provider<SportEvent?>((ref) {
+  final channel = ref.watch(currentChannelProvider);
+  final eventsByChannel = ref.watch(eventsByChannelProvider);
+  final now = ref.watch(nowProvider);
+  final event = eventOn(channel, eventsByChannel, now);
+  if (channel == null || event != null && event.isOnAt(now)) return event;
+  final last = eventsByChannel[channel.id]?.lastWhereOrNull((event) =>
+      !event.start.isAfter(now) &&
+      !event.feeds[event.feedIndexOf(channel.id)].isNetwork);
+  return last ?? event;
+});
 
 /// Whether a channel is only used for single events, by channel id. Their names
 /// change every day, so a star or a visit says nothing about tomorrow.
@@ -365,7 +388,7 @@ final _eventChannelsProvider = Provider<Set<int>>((ref) {
   final eventsByChannel = ref.watch(eventsByChannelProvider);
   final now = ref.watch(nowProvider.select(_hourOf));
   bool isForEvents(Channel channel) {
-    if (isEventChannel(channel.name)) return true;
+    if (isEventChannel(channel.name, guideId: channel.epgId)) return true;
     final events = eventsByChannel[channel.id];
     if (events != null) {
       final event = events.first;
@@ -396,10 +419,18 @@ final yourChannelsProvider = Provider<List<Channel>>((ref) {
   ].take(12).toList();
 });
 
-/// The channel that was on before the current one, for switching back.
+/// The channel that was on before the current one, for switching back. Neither
+/// another feed of the same event nor one that has no event any more, or another
+/// one than on the day it was watched.
 final previousChannelProvider = Provider<Channel?>((ref) {
   final currentId = ref.watch(currentChannelProvider)?.id;
-  return ref
-      .watch(recentlyWatchedChannelsProvider)
-      .firstWhereOrNull((channel) => channel.id != currentId);
+  final event = ref.watch(currentEventProvider);
+  final today =
+      ref.watch(nowProvider.select(_hourOf)).subtract(const Duration(hours: 12));
+  return ref.watch(watchedChannelsProvider).firstWhereOrNull((channel) =>
+      channel.id != currentId &&
+      (event == null || event.feedIndexOf(channel.id) == -1) &&
+      !isIdleSlot(channel.name, guideId: channel.epgId) &&
+      !(isEventChannel(channel.name, guideId: channel.epgId) &&
+          channel.lastWatched!.isBefore(today)));
 });

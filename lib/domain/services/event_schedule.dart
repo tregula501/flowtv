@@ -28,7 +28,8 @@ Duration _lengthOf(League league) => switch (league) {
       League.nba || League.nhl => const Duration(hours: 3),
       League.ncaab || League.wnba => const Duration(hours: 2, minutes: 45),
       League.mlb => const Duration(hours: 3, minutes: 45),
-      League.soccer => const Duration(hours: 2, minutes: 15),
+      // With extra time and penalties.
+      League.soccer => const Duration(hours: 3),
       League.fights => const Duration(hours: 5),
       League.other => const Duration(hours: 3),
     };
@@ -74,7 +75,7 @@ List<SportEvent> buildEvents({
     }
     if (event == null) {
       final guideId = channel.epgId ?? '';
-      if (guideId.isNotEmpty && !isIdleSlot(channel.name)) {
+      if (guideId.isNotEmpty && !isIdleSlot(channel.name, guideId: guideId)) {
         networks.putIfAbsent(guideId, () => []).add(channel);
       }
       continue;
@@ -130,6 +131,27 @@ DateTime listDayAt(DateTime moment) {
   final clock =
       EventZone.eastern.clockAt(moment).subtract(const Duration(hours: _nightEnds));
   return DateTime.utc(clock.year, clock.month, clock.day);
+}
+
+/// The channels whose name mentions an event that is over at [now], by id. The
+/// provider leaves it there until there is another one.
+Set<int> finishedChannels(List<Channel> channels, DateTime now) {
+  bool isOver(Channel channel) {
+    final ListedEvent? event;
+    try {
+      event = parseEventName(channel.name, group: channel.group, now: now);
+    } catch (_) {
+      return false; // reported by buildEvents
+    }
+    final start = event?.start;
+    if (event == null || start == null) return false;
+    return !(event.end ?? start.add(_lengthOf(event.league))).isAfter(now);
+  }
+
+  return {
+    for (final channel in channels)
+      if (!channel.isVod && isOver(channel)) channel.id,
+  };
 }
 
 /// Sort [events] into what is on at [now], what is still to come tonight, and
@@ -302,7 +324,9 @@ class _Groups {
 
 /// All channels that list the same event.
 class _Group {
-  _Group(_Listing first, this.start) : league = first.event.league {
+  _Group(_Listing first, this.start)
+      : league = first.event.league,
+        isWomens = first.event.isWomens {
     add(first, (score: _fullScore, isSwapped: false), start);
   }
 
@@ -310,6 +334,7 @@ class _Group {
   final broadcasts = <_Broadcast>[];
 
   League league;
+  bool isWomens;
 
   /// What most channels say. If they disagree, the latest: a broadcast starts
   /// before the game, never after it.
@@ -329,6 +354,12 @@ class _Group {
   _Match? match(_Listing listing) {
     final its = listing.event.league;
     if (its != league && its != League.other && league != League.other) {
+      return null;
+    }
+    // The women and the men of two colleges can play at the same time. A
+    // channel that does not even name the league may show either.
+    if (listing.event.isWomens != isWomens &&
+        (isWomens ? its : league) != League.other) {
       return null;
     }
     if (!_isGame || listing.teams.isEmpty) {
@@ -362,6 +393,7 @@ class _Group {
   void add(_Listing listing, _Match match, DateTime? start) {
     listings.add(listing);
     if (league == League.other) league = listing.event.league;
+    if (listing.event.isWomens) isWomens = true;
     if (listing.teams case [final first, final second]) {
       final names = match.isSwapped ? (second, first) : (first, second);
       if (_knownNames.add((names.$1.written, names.$2.written))) {
@@ -446,7 +478,8 @@ class _Group {
     final longest = _namesOf(side)
         .map((team) => team.written)
         .reduce((best, name) => name.length > best.length ? name : best);
-    return longest.replaceFirst(_clubEnding, '');
+    final name = longest.replaceFirst(_clubEnding, '');
+    return isWomens && !isAboutWomen(name) ? '$name Women' : name;
   }
 
   static final _clubEnding = RegExp(r' A?FC$');
@@ -534,6 +567,8 @@ class _Broadcast {
         group.league == _league;
   }
 
+  late final bool isWomens =
+      isAboutWomen('${program.title} ${program.description ?? ''}');
   late final League? _league = leagueNamedIn(program.title);
   late final bool _isRecorded = _recorded.hasMatch(program.title);
 
@@ -577,9 +612,15 @@ void _findBroadcasts(List<_Group> groups, List<_Broadcast> broadcasts) {
         }
       }
     }
-    mentioned.forEach((group, sides) {
-      if (sides.length == 2) group.broadcasts.add(broadcast);
-    });
+    final games = [
+      for (final MapEntry(key: group, value: sides) in mentioned.entries)
+        if (sides.length == 2) group,
+    ];
+    // If there is one of the women and one of the men, only the right one.
+    final exact = games.where((game) => game.isWomens == broadcast.isWomens);
+    for (final game in exact.isEmpty ? games : exact) {
+      game.broadcasts.add(broadcast);
+    }
   }
 }
 
@@ -599,7 +640,7 @@ bool _isMentionedAt(int at, List<String> text, _Name name) {
 }
 
 /// The name of a channel without the country and picture quality some lists put
-/// in front: "US: ESPN" is "ESPN", "UKFHD | Sky Sports F1" is "Sky Sports F1".
+/// in front: "US: Sport 1" is "Sport 1", "UKFHD | Sky Sports" is "Sky Sports".
 String channelLabel(String name) {
   final plain = name.replaceAll(RegExp(r'\s+'), ' ').trim();
   final label = plain.replaceFirst(_labelPrefix, '');

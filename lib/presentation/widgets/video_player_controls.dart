@@ -16,6 +16,7 @@ import '../providers/channel_provider.dart';
 import '../providers/player_provider.dart';
 import '../providers/today_provider.dart';
 import '../providers/watch_controller.dart';
+import 'today/feed_bar.dart' show watchNextFeed;
 import 'today/player_title.dart';
 
 /// Behind texts and buttons that lie over the video. Dark enough to read white
@@ -28,7 +29,8 @@ class VideoPlayerControls extends ConsumerWidget {
   /// In the colors of the panel.
   const VideoPlayerControls({super.key}) : isFullscreen = false;
 
-  /// In white, and with the button for the channel list.
+  /// In white, and with the buttons for what is next to the video in the panel:
+  /// another feed and the channel list.
   const VideoPlayerControls.fullscreen({super.key}) : isFullscreen = true;
 
   final bool isFullscreen;
@@ -43,8 +45,12 @@ class VideoPlayerControls extends ConsumerWidget {
         ref.watch(castControllerProvider.select((s) => s.isCasting));
     final hasPrevious =
         ref.watch(previousChannelProvider.select((channel) => channel != null));
+    final hasMoreFeeds = isFullscreen &&
+        ref.watch(currentEventProvider
+            .select((event) => (event?.feeds.length ?? 0) > 1));
     final buttons = (isCasting ? 0 : 5) +
         (hasPrevious ? 1 : 0) +
+        (hasMoreFeeds ? 1 : 0) +
         (isFullscreen ? 1 : 0);
     if (buttons == 0) return const SizedBox.shrink();
 
@@ -71,18 +77,24 @@ class VideoPlayerControls extends ConsumerWidget {
               return true;
             }
 
-            final hasPreviousLabel = hasPrevious && take(scaler.scale(56));
+            final feedLabelWidth = scaler.scale(130);
+            final hasFeedLabel = hasMoreFeeds && take(feedLabelWidth);
+            final hasPreviousLabel = hasPrevious && take(scaler.scale(90));
             final listLabelWidth = scaler.scale(90);
             final hasListLabel = isFullscreen && take(listLabelWidth);
             final hasVolume = canHaveVolume && take(_volumeWidth);
 
             Widget square(Widget button) =>
                 SizedBox(width: side, height: 48, child: button);
-            Widget labeled(Widget button) => Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: isFullscreen
-                      ? SizedBox(height: 48, child: button)
-                      : button,
+            Widget labeled(Widget button, {required double maxWidth}) =>
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: maxWidth),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: isFullscreen
+                        ? SizedBox(height: 48, child: button)
+                        : button,
+                  ),
                 );
 
             return Row(
@@ -93,13 +105,20 @@ class VideoPlayerControls extends ConsumerWidget {
                       if (!isCasting) square(const PlayPauseButton()),
                       if (hasPreviousLabel)
                         Flexible(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 240),
-                            child: labeled(const PreviousChannelButton()),
+                          child: labeled(
+                            const PreviousChannelButton(),
+                            maxWidth: 240,
                           ),
                         )
                       else if (hasPrevious)
                         square(const PreviousChannelButton(showLabel: false)),
+                      if (hasFeedLabel)
+                        labeled(
+                          const _NextFeedButton(),
+                          maxWidth: side + feedLabelWidth,
+                        )
+                      else if (hasMoreFeeds)
+                        square(const _NextFeedButton(showLabel: false)),
                       if (!isCasting) ...[
                         square(const RefreshButton()),
                         square(const MuteButton()),
@@ -115,10 +134,9 @@ class VideoPlayerControls extends ConsumerWidget {
                   ),
                 ),
                 if (hasListLabel)
-                  ConstrainedBox(
-                    constraints:
-                        BoxConstraints(maxWidth: side + listLabelWidth),
-                    child: labeled(const ChannelListButton()),
+                  labeled(
+                    const ChannelListButton(),
+                    maxWidth: side + listLabelWidth,
                   )
                 else if (isFullscreen)
                   square(const ChannelListButton(showLabel: false)),
@@ -148,7 +166,24 @@ class PlayerButtonTheme extends StatelessWidget {
   final bool overVideo;
   final Widget child;
 
-  static final _dark = AppTheme.darkTheme;
+  /// The picture can have any color. The accent and a gray outline would not
+  /// stand out on all of them.
+  static final _overVideo = AppTheme.darkTheme.copyWith(
+    extensions: [
+      FlowColors(
+        bar: FlowColors.dark.bar,
+        card: FlowColors.dark.card,
+        cardBorder: FlowColors.dark.cardBorder,
+        controlBorder: Colors.white.withValues(alpha: 0.6),
+        muted: FlowColors.dark.muted,
+        accent: Colors.white,
+        selected: FlowColors.dark.selected,
+        onSelected: FlowColors.dark.onSelected,
+        live: FlowColors.dark.live,
+        logoPlate: FlowColors.dark.logoPlate,
+      ),
+    ],
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -169,7 +204,7 @@ class PlayerButtonTheme extends StatelessWidget {
         child: child,
       ),
     );
-    return overVideo ? Theme(data: _dark, child: buttons) : buttons;
+    return overVideo ? Theme(data: _overVideo, child: buttons) : buttons;
   }
 }
 
@@ -212,11 +247,15 @@ class _LabeledButton extends StatelessWidget {
     final foreground =
         isOn ? colors.onSelected : IconTheme.of(context).color!;
 
-    return Tooltip(
-      message: tooltip,
-      child: MergeSemantics(
-        child: Semantics(
-          toggled: this.isOn,
+    // The tooltip has to be inside, or for screen readers it would belong to
+    // something around the button that cannot be pressed.
+    return MergeSemantics(
+      child: Semantics(
+        toggled: this.isOn,
+        child: Tooltip(
+          message: tooltip,
+          // Or the same would be read twice.
+          excludeFromSemantics: showLabel && tooltip == label,
           child: TextButton(
             style: TextButton.styleFrom(
               foregroundColor: foreground,
@@ -273,13 +312,7 @@ class PreviousChannelButton extends ConsumerWidget {
       ref.watch(eventsByChannelProvider),
       ref.watch(nowProvider),
     );
-    final currentId =
-        ref.watch(currentEventProvider.select((current) => current?.id));
-    // Another feed of the same event needs a name that tells the two apart.
-    final name = event != null && event.id == currentId
-        ? event.feeds[event.feedIndexOf(channel.id)].label
-        : channelTitle(channel, event);
-
+    final name = channelTitle(channel, event);
     return _LabeledButton(
       icon: Icons.swap_horiz,
       label: name,
@@ -290,6 +323,26 @@ class PreviousChannelButton extends ConsumerWidget {
         final previous = ref.read(previousChannelProvider);
         if (previous != null) ref.read(watchControllerProvider).watch(previous);
       },
+    );
+  }
+}
+
+/// "Try another feed", for when the picture is frozen. The panel has a button
+/// with this text in its row about the feeds.
+class _NextFeedButton extends ConsumerWidget {
+  const _NextFeedButton({this.showLabel = true});
+
+  final bool showLabel;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final label = AppLocalizations.of(context)!.tryAnotherFeed;
+    return _LabeledButton(
+      icon: Icons.switch_video_outlined,
+      label: label,
+      tooltip: label,
+      showLabel: showLabel,
+      onPressed: () => watchNextFeed(ref),
     );
   }
 }
@@ -406,20 +459,22 @@ class _VolumeSlider extends ConsumerWidget {
         ref.watch(playerControllerProvider.select((s) => s.isMuted));
     final volume = ref.watch(playerControllerProvider.select((s) => s.volume));
     final color = IconTheme.of(context).color!;
-    return Semantics(
-      label: AppLocalizations.of(context)!.volume,
-      child: Slider(
-        value: isMuted ? 0 : volume,
-        activeColor: color,
-        inactiveColor: color.withValues(alpha: 0.3),
-        onChanged: (value) {
-          final controller = ref.read(playerControllerProvider.notifier);
-          // Or there would be sound with the slider still at zero.
-          if (ref.read(playerControllerProvider).isMuted) {
-            controller.toggleMute();
-          }
-          controller.setVolume(value);
-        },
+    return MergeSemantics(
+      child: Semantics(
+        label: AppLocalizations.of(context)!.volume,
+        child: Slider(
+          value: isMuted ? 0 : volume,
+          activeColor: color,
+          inactiveColor: color.withValues(alpha: 0.3),
+          onChanged: (value) {
+            final controller = ref.read(playerControllerProvider.notifier);
+            // Or there would be sound with the slider still at zero.
+            if (ref.read(playerControllerProvider).isMuted) {
+              controller.toggleMute();
+            }
+            controller.setVolume(value);
+          },
+        ),
       ),
     );
   }

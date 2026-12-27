@@ -107,7 +107,7 @@ void main() {
       String name, {
       bool isActive = true,
       DateTime? refreshedAt,
-      List<String> channels = const ['NFL 17: No Event Scheduled'],
+      List<String> channels = const ['NFL 71: No Event Scheduled'],
     }) async {
       final id = await db.into(db.playlists).insert(PlaylistsCompanion.insert(
             name: name,
@@ -209,6 +209,14 @@ void main() {
     test('does not happen for lists without event channels', () async {
       await addPlaylist('A', channels: ['BBC 1', 'ESPN 2', 'Seinfeld 24/7']);
       await updateIfStaleAt(evening);
+      await updateIfStaleAt(evening);
+      expect(manager.downloads, isEmpty);
+    });
+
+    test('nor for numbered channels that have a TV guide', () async {
+      await addPlaylist('A', channels: ['Sky Sports 01', 'TSN 05']);
+      await db.update(db.channels)
+          .write(const ChannelsCompanion(epgId: Value('a.tv')));
       await updateIfStaleAt(evening);
       expect(manager.downloads, isEmpty);
     });

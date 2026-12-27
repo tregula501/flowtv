@@ -16,6 +16,7 @@ class EventTile extends StatelessWidget {
     required this.onTap,
     this.isPlaying = false,
     this.showFeedCount = false,
+    this.showDay = true,
   });
 
   final SportEvent event;
@@ -24,11 +25,39 @@ class EventTile extends StatelessWidget {
   final bool isPlaying;
   final bool showFeedCount;
 
+  /// See [startLabel].
+  final bool showDay;
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final colors = FlowColors.of(context);
-    final secondary = isPlaying ? colors.onSelected : colors.muted;
+    final small = TextStyle(
+      color: isPlaying ? colors.onSelected : colors.muted,
+      fontSize: 12,
+    );
+    final scale = MediaQuery.textScalerOf(context).scale(15) / 15;
+    // Grows with the text, or the time would wrap.
+    final timeWidth = 66 * scale;
+
+    final names = EventNames(event: event, fontSize: 15);
+    final details = [
+      Text(
+        leagueLabel(l10n, event.league),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: small,
+      ),
+      if (isPlaying || showFeedCount)
+        Text(
+          isPlaying ? l10n.eventPlaying : l10n.feedCount(event.feeds.length),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: isPlaying
+              ? small.copyWith(fontWeight: FontWeight.w600)
+              : small,
+        ),
+    ];
 
     return Pressable(
       onTap: onTap,
@@ -40,62 +69,60 @@ class EventTile extends StatelessWidget {
         decoration: BoxDecoration(
           border: Border(bottom: BorderSide(color: colors.cardBorder)),
         ),
-        child: Row(
-          children: [
-            SizedBox(
-              // With the gap 78. Grows with the text, or the time would wrap.
-              width: MediaQuery.textScalerOf(context).scale(66),
-              child: _time(context, l10n),
-            ),
-            const SizedBox(width: 12),
-            Expanded(child: EventNames(event: event, fontSize: 15)),
-            const SizedBox(width: 12),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 96),
-              child: Column(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            // About 48 for the details and 175 for the names, enough for
+            // "Minnesota Timberwolves". With less, the names get a line of
+            // their own.
+            if (constraints.maxWidth < timeWidth + 24 + (48 + 175) * scale) {
+              return Column(
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.end,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 2,
                 children: [
-                  Text(
-                    leagueLabel(l10n, event.league),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: secondary, fontSize: 12),
+                  Wrap(
+                    spacing: 12,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [_time(context, lines: 1), ...details],
                   ),
-                  if (isPlaying || showFeedCount)
-                    Text(
-                      isPlaying
-                          ? l10n.eventPlaying
-                          : l10n.feedCount(event.feeds.length),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: secondary,
-                        fontSize: 12,
-                        fontWeight: isPlaying ? FontWeight.w600 : null,
-                      ),
-                    ),
+                  names,
                 ],
-              ),
-            ),
-          ],
+              );
+            }
+            return Row(
+              spacing: 12,
+              children: [
+                SizedBox(width: timeWidth, child: _time(context, lines: 2)),
+                Expanded(child: names),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 96),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: details,
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
   }
 
-  Widget _time(BuildContext context, AppLocalizations l10n) {
+  /// On two [lines] "Started" is above "4:05 PM", or "Sun" above "1:00 PM".
+  Widget _time(BuildContext context, {required int lines}) {
+    final label = startLabel(context, event.start, now, showDay: showDay);
     final time = timeLabel(context, event.start);
-    final hasStarted = !event.start.isAfter(now);
     return Text(
-      hasStarted ? l10n.startedAt(time).replaceFirst(' $time', '\n$time') : time,
-      semanticsLabel: hasStarted ? l10n.startedAt(time) : time,
-      maxLines: 2,
+      lines == 1 ? label : label.replaceFirst(' $time', '\n$time'),
+      semanticsLabel: label,
+      maxLines: lines,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(
-        color: hasStarted
-            ? startedColor(context, isPlaying: isPlaying)
-            : Theme.of(context).colorScheme.onSurface,
+        color: event.start.isAfter(now)
+            ? Theme.of(context).colorScheme.onSurface
+            : startedColor(context, isPlaying: isPlaying),
         fontSize: 13,
         fontWeight: FontWeight.w700,
         height: 1.3,

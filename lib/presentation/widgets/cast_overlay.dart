@@ -8,8 +8,8 @@ import '../../l10n/app_localizations.dart';
 /// Shared by the desktop player panel and the mobile fullscreen player so
 /// both layouts present the same "Casting to X" state with a stop button.
 ///
-/// Fills the space it is given. If that may grow, it is at least as high as its
-/// texts and buttons; if it is too low for them, they scroll.
+/// No higher than it has to be: as its texts and buttons, or the least height it
+/// is given. If there is too little for them, they scroll.
 class CastOverlay extends StatelessWidget {
   final String deviceName;
   final CastPlaybackState playbackState;

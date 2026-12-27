@@ -2,14 +2,12 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 
 import '../../../core/themes/flow_colors.dart';
 import '../../../core/themes/motion.dart';
 import '../../../data/datasources/local/drift/app_database.dart'
     show Channel, Playlist;
 import '../../../domain/entities/sport_event.dart';
-import '../../../domain/services/event_names.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../providers/cast_provider.dart';
 import '../../providers/channel_provider.dart';
@@ -31,6 +29,7 @@ import '../../widgets/today/your_channels.dart' show ChannelLogo, programDetail;
 import '../epg_guide/epg_guide_screen.dart';
 import '../player/mobile_player_screen.dart';
 import '../settings/settings_screen.dart';
+import 'home_shared.dart';
 import 'today_view.dart';
 
 /// Mobile-optimized home screen for Android/iOS
@@ -43,43 +42,38 @@ class MobileHomeScreen extends ConsumerStatefulWidget {
 
 enum _Tab { today, channels, favorites, guide, settings }
 
-class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen> {
+class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen>
+    with HomeSearch {
   _Tab _tab = _Tab.today;
-  late final TextEditingController _searchController;
-  final _searchFocus = FocusNode(debugLabel: 'Search');
+
+  /// Whether the app bar shows the search field.
   late bool _isSearching;
 
   @override
   void initState() {
     super.initState();
-    // A foldable phone may have been closed during a search.
-    final query = ref.read(channelSearchQueryProvider);
-    _searchController = TextEditingController(text: query);
-    _isSearching = query.isNotEmpty;
-  }
-
-  @override
-  void dispose() {
-    _searchController.dispose();
-    _searchFocus.dispose();
-    super.dispose();
+    _isSearching = searchController.text.isNotEmpty;
   }
 
   void _openSearch() {
     setState(() => _isSearching = true);
     // Not autofocus: the keyboard would also come up when the user returns from
     // a channel to the results.
-    _searchFocus.requestFocus();
+    searchFocus.requestFocus();
   }
 
-  void _clearSearch() {
-    _searchController.clear();
-    ref.read(channelSearchQueryProvider.notifier).clear();
-  }
-
-  void _closeSearch() {
-    _clearSearch();
+  @override
+  bool closeSearch() {
+    // The player is in front of the results.
+    if (!_isSearching || ref.read(currentChannelProvider) != null) return false;
+    clearSearch();
     setState(() => _isSearching = false);
+    return true;
+  }
+
+  void _showAllChannels() {
+    ref.read(selectedGroupProvider.notifier).select(null);
+    setState(() => _tab = _Tab.channels);
   }
 
   @override
@@ -159,7 +153,7 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen> {
         selectedFontSize: 12,
         selectedLabelStyle: const TextStyle(fontWeight: FontWeight.w600),
         onTap: (index) {
-          if (_isSearching) _closeSearch();
+          closeSearch();
           setState(() => _tab = _Tab.values[index]);
         },
         items: [
@@ -195,7 +189,7 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen> {
               icon: const Icon(Icons.arrow_back),
               tooltip: MaterialLocalizations.of(context).backButtonTooltip,
               style: iconButtonStyle(context, size: 48),
-              onPressed: _closeSearch,
+              onPressed: closeSearch,
             )
           : null,
       title: _isSearching
@@ -232,41 +226,31 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen> {
   }
 
   Widget _buildSearchField(AppLocalizations l10n) {
-    // PopScope cannot do this: the app has one around this screen that closes
-    // it, and going back calls all of them.
-    // ignore: deprecated_member_use
-    return WillPopScope(
-      onWillPop: () async {
-        // The player is in front of the results.
-        if (ref.read(currentChannelProvider) != null) return true;
-        _closeSearch();
-        return false;
-      },
-      child: ValueListenableBuilder(
-        valueListenable: _searchController,
-        builder: (context, value, _) => TextField(
-          controller: _searchController,
-          focusNode: _searchFocus,
-          textInputAction: TextInputAction.search,
-          onChanged: ref.read(channelSearchQueryProvider.notifier).setQuery,
-          onTapOutside: (_) => _searchFocus.unfocus(),
-          decoration: InputDecoration(
-            isDense: true,
-            contentPadding:
-                const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            hintText: l10n.searchTeamsAndChannels,
-            hintMaxLines: 1,
-            suffixIconConstraints: const BoxConstraints(minHeight: 44),
-            suffixIcon: value.text.isEmpty
-                ? null
-                : IconButton(
-                    icon: const Icon(Icons.clear),
-                    iconSize: 20,
-                    tooltip: l10n.clear,
-                    style: iconButtonStyle(context, size: 48),
-                    onPressed: _clearSearch,
-                  ),
-          ),
+    return ValueListenableBuilder(
+      valueListenable: searchController,
+      builder: (context, value, _) => TextField(
+        controller: searchController,
+        focusNode: searchFocus,
+        textInputAction: TextInputAction.search,
+        onChanged: ref.read(channelSearchQueryProvider.notifier).setQuery,
+        onTapOutside: (_) => searchFocus.unfocus(),
+        decoration: InputDecoration(
+          isDense: true,
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          focusedBorder: focusedSearchBorder(context),
+          hintText: l10n.searchTeamsAndChannels,
+          hintMaxLines: 1,
+          suffixIconConstraints: const BoxConstraints(minHeight: 44),
+          suffixIcon: value.text.isEmpty
+              ? null
+              : IconButton(
+                  icon: const Icon(Icons.clear),
+                  iconSize: 20,
+                  tooltip: l10n.clear,
+                  style: iconButtonStyle(context, size: 48),
+                  onPressed: clearSearch,
+                ),
         ),
       ),
     );
@@ -274,9 +258,8 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen> {
 
   Widget _buildBody(bool noPlaylists) {
     final l10n = AppLocalizations.of(context)!;
-    final hasQuery =
-        ref.watch(channelSearchQueryProvider.select((q) => q.isNotEmpty));
-    final showsResults = _isSearching && hasQuery && !noPlaylists;
+    final showsResults =
+        _isSearching && ref.watch(isSearchingProvider) && !noPlaylists;
     // NOTE: this method is only reached when currentChannel == null (the
     // fullscreen player short-circuits earlier in build()), so no media_kit
     // Video is ever mounted here and wrapping in an AnimatedSwitcher is safe.
@@ -297,7 +280,10 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen> {
             icon: Icons.schedule,
             message: l10n.addPlaylistForGuide,
           ),
-        _Tab.today => const TodayView(compact: true),
+        _Tab.today => TodayView(
+            compact: true,
+            onShowAllChannels: _showAllChannels,
+          ),
         _Tab.channels => const _MobileChannelList(showFavoritesOnly: false),
         _Tab.favorites => const _MobileChannelList(showFavoritesOnly: true),
         _Tab.guide => const EpgGuideScreen(),
@@ -403,10 +389,8 @@ class _Date extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final locale = AppLocalizations.of(context)!.localeName;
-    final today = ref.watch(nowProvider.select(DateUtils.dateOnly));
     return Text(
-      DateFormat.MMMEd(locale).format(today),
+      ref.watch(nowProvider.select((now) => todayLabel(context, now))),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(color: FlowColors.of(context).muted, fontSize: 12),
@@ -429,7 +413,10 @@ class _MobileChannelList extends ConsumerWidget {
       return _buildList(
         context,
         ref,
-        idleLast(ref.watch(favoriteChannelsProvider)),
+        idleLast(
+          ref.watch(favoriteChannelsProvider),
+          ref.watch(idleChannelIdsProvider),
+        ),
         storageKey: 'phone favorites',
       );
     }
@@ -559,7 +546,7 @@ class _MobileChannelTile extends ConsumerWidget {
     final event = onAir.eventOf(channel);
     final slot = eventSlotLabel(channel, event);
     final program = onAir.programOf(channel);
-    final isIdle = event == null && isIdleSlot(channel.name);
+    final isIdle = onAir.isIdle(channel);
 
     final String? detail;
     if (slot != null) {
@@ -587,57 +574,58 @@ class _MobileChannelTile extends ConsumerWidget {
               ),
               child: Pressable(
                 onTap: () => ref.read(watchControllerProvider).watch(channel),
-                child: Opacity(
-                  opacity: isIdle ? 0.6 : 1,
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 64),
-                    padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-                    child: Row(
-                      children: [
-                        SizedBox(
-                          // Grows with the text, or the time would wrap.
-                          width: MediaQuery.textScalerOf(context).scale(66),
-                          child: slot == null
-                              ? Align(
-                                  alignment: AlignmentDirectional.centerStart,
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 64),
+                  padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        // Grows with the text, or the time would wrap.
+                        width: MediaQuery.textScalerOf(context).scale(66),
+                        child: slot == null
+                            ? Align(
+                                alignment: AlignmentDirectional.centerStart,
+                                child: Opacity(
+                                  opacity: isIdle ? 0.6 : 1,
                                   child: ChannelLogo(channel: channel),
-                                )
-                              : _buildStart(context, event!),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              if (slot == null)
-                                Text(
-                                  channel.name,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w600,
-                                    height: 1.35,
-                                  ),
-                                )
-                              else
-                                EventNames(event: event!, fontSize: 15),
-                              if (detail != null)
-                                Text(
-                                  detail,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: colors.muted,
-                                    fontSize: 12,
-                                    height: 1.35,
-                                  ),
                                 ),
-                            ],
-                          ),
+                              )
+                            : _buildStart(context, event!),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (slot == null)
+                              Text(
+                                channel.name,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: isIdle ? colors.muted : null,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.35,
+                                ),
+                              )
+                            else
+                              EventNames(event: event!, fontSize: 15),
+                            if (detail != null)
+                              Text(
+                                detail,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: colors.muted,
+                                  fontSize: 12,
+                                  height: 1.35,
+                                ),
+                              ),
+                          ],
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -657,7 +645,7 @@ class _MobileChannelTile extends ConsumerWidget {
 
   /// "Started" above "4:05 PM".
   Widget _buildStart(BuildContext context, SportEvent event) {
-    final label = startLabel(context, event, onAir.now);
+    final label = startLabel(context, event.start, onAir.now);
     final time = timeLabel(context, event.start);
     return Text(
       label.replaceFirst(' $time', '\n$time'),

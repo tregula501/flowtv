@@ -7,6 +7,7 @@ import '../../core/utils/text_folding.dart';
 import '../../data/datasources/local/database_service.dart';
 import '../../data/datasources/local/drift/app_database.dart';
 import '../../domain/entities/sport_event.dart';
+import '../../domain/services/event_names.dart';
 import 'playlist_provider.dart';
 import 'today_provider.dart';
 
@@ -30,23 +31,6 @@ final channelsProvider = StreamProvider<List<Channel>>((ref) {
       .watch();
 });
 
-/// Groups/categories for active playlist
-final channelGroupsProvider = Provider<List<String>>((ref) {
-  final channelsAsync = ref.watch(channelsProvider);
-
-  return channelsAsync.whenOrNull(
-        data: (channels) {
-          final groups = channels
-              .map((c) => c.group ?? 'Uncategorized')
-              .toSet()
-              .toList();
-          groups.sort();
-          return groups;
-        },
-      ) ??
-      [];
-});
-
 /// Special constant for favorites filter
 const String favoritesFilterKey = '__FAVORITES__';
 
@@ -56,7 +40,22 @@ const String todayFilterKey = '__TODAY__';
 /// Selected group notifier - migrated to Riverpod 3.x
 class SelectedGroupNotifier extends Notifier<String?> {
   @override
-  String? build() => todayFilterKey;
+  String? build() {
+    // A category can disappear with a refresh, and another playlist has others.
+    ref.listen(channelsProvider, (_, stored) {
+      final isCategory = state != null &&
+          state != todayFilterKey &&
+          state != favoritesFilterKey;
+      // There are none as long as the playlist is loading.
+      final channels = stored.value ?? const [];
+      if (isCategory &&
+          channels.isNotEmpty &&
+          !channels.any((channel) => _groupOf(channel) == state)) {
+        state = todayFilterKey;
+      }
+    });
+    return todayFilterKey;
+  }
 
   void select(String? group) {
     state = group;
@@ -68,6 +67,8 @@ class SelectedGroupNotifier extends Notifier<String?> {
 final selectedGroupProvider = NotifierProvider<SelectedGroupNotifier, String?>(
   SelectedGroupNotifier.new,
 );
+
+String _groupOf(Channel channel) => channel.group ?? 'Uncategorized';
 
 /// Filtered channels by selected group
 final filteredChannelsProvider = Provider<List<Channel>>((ref) {
@@ -82,7 +83,7 @@ final filteredChannelsProvider = Provider<List<Channel>>((ref) {
           if (selectedGroup == favoritesFilterKey) {
             return channels.where((c) => c.isFavorite).toList();
           }
-          return channels.where((c) => (c.group ?? 'Uncategorized') == selectedGroup).toList();
+          return channels.where((c) => _groupOf(c) == selectedGroup).toList();
         },
       ) ??
       [];
@@ -124,21 +125,22 @@ final currentChannelProvider = NotifierProvider<CurrentChannelNotifier, Channel?
   CurrentChannelNotifier.new,
 );
 
-/// Recently watched channels (last 10, most recent first)
-final recentlyWatchedChannelsProvider = Provider<List<Channel>>((ref) {
+/// Every channel that was ever watched, most recent first
+final watchedChannelsProvider = Provider<List<Channel>>((ref) {
   final channelsAsync = ref.watch(channelsProvider);
 
   return channelsAsync.whenOrNull(
-        data: (channels) {
-          final watched = channels
-              .where((c) => c.lastWatched != null)
-              .toList()
-            ..sort((a, b) => b.lastWatched!.compareTo(a.lastWatched!));
-          return watched.take(10).toList();
-        },
+        data: (channels) => channels
+            .where((c) => c.lastWatched != null)
+            .toList()
+          ..sort((a, b) => b.lastWatched!.compareTo(a.lastWatched!)),
       ) ??
       [];
 });
+
+/// Recently watched channels (last 10, most recent first)
+final recentlyWatchedChannelsProvider = Provider<List<Channel>>(
+    (ref) => ref.watch(watchedChannelsProvider).take(10).toList());
 
 /// Search query notifier with 300ms debounce
 class ChannelSearchQueryNotifier extends Notifier<String> {
@@ -180,6 +182,11 @@ final searchWordsProvider = Provider<List<String>>((ref) {
   return query.isEmpty ? const [] : query.split(' ');
 });
 
+/// Whether the user is searching. Not while the query has no word in it, like a
+/// single space.
+final isSearchingProvider =
+    Provider<bool>((ref) => ref.watch(searchWordsProvider).isNotEmpty);
+
 /// The name and category of each channel, ready to compare. They stay the same
 /// when a channel is watched or gets a star.
 final _namesProvider = Provider<Map<int, String>>((ref) {
@@ -188,6 +195,20 @@ final _namesProvider = Provider<Map<int, String>>((ref) {
   return {
     for (final channel in listed.channels)
       channel.id: foldText('${channel.name} ${channel.group ?? ''}'),
+  };
+});
+
+/// The channels that wait for an event, see [isIdleSlot], or whose event is over.
+/// Like the names, they stay the same when a channel is watched or gets a star.
+final idleChannelIdsProvider = Provider<Set<int>>((ref) {
+  final finished = ref.watch(finishedChannelIdsProvider);
+  final listed = ref.watch(channelsProvider
+      .select((stored) => ListedChannels(stored.value ?? const [])));
+  return {
+    for (final channel in listed.channels)
+      if (finished.contains(channel.id) ||
+          isIdleSlot(channel.name, guideId: channel.epgId))
+        channel.id,
   };
 });
 
@@ -214,7 +235,8 @@ final _titlesOnNowProvider = Provider<Map<String, String>>((ref) => {
 
 /// The channels to list: those of the selected group or, while the user is
 /// searching, every channel that matches all words. It can be found by its name
-/// and category, the teams that play on it, and what is on.
+/// and category, the teams that play on it, and what is on. Channels that wait
+/// for an event come last.
 final searchedChannelsProvider = Provider<List<Channel>>((ref) {
   final words = ref.watch(searchWordsProvider);
   if (words.isEmpty) return ref.watch(filteredChannelsProvider);
@@ -227,9 +249,13 @@ final searchedChannelsProvider = Provider<List<Channel>>((ref) {
       (names[channel.id]?.contains(word) ?? false) ||
       (teams[channel.id]?.contains(word) ?? false) ||
       (titles[channel.epgId]?.contains(word) ?? false));
+  final idle = ref.watch(idleChannelIdsProvider);
+  final found = channels.where(matches).toList();
   return [
-    for (final channel in channels)
-      if (matches(channel)) channel,
+    for (final channel in found)
+      if (!idle.contains(channel.id)) channel,
+    for (final channel in found)
+      if (idle.contains(channel.id)) channel,
   ];
 });
 

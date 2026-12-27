@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -16,11 +17,82 @@ import '../../providers/watch_controller.dart';
 import '../video_player_controls.dart' show PlayerButtonTheme;
 import 'event_tile.dart';
 import 'feed_bar.dart';
+import 'league_filter.dart' show FilterButton;
 import 'player_title.dart' show channelDetail;
 import 'your_channels.dart' show ChannelLogo;
 
-/// How wide the panel is at the side of a video.
-const channelPanelWidth = 360.0;
+/// A [player] that fills the screen and makes room for the [list] while that is
+/// open: at the side or, on an upright screen, at the bottom.
+class PlayerWithChannelList extends ConsumerWidget {
+  const PlayerWithChannelList({
+    super.key,
+    required this.player,
+    required this.list,
+  });
+
+  final Widget player;
+  final Widget list;
+
+  static const _listWidth = 360.0;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isOpen = ref.watch(channelPanelOpenProvider);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final Size(:width, :height) = constraints.biggest;
+        final isUpright = height >= width;
+        final sideWidth = isOpen && !isUpright
+            ? min(
+                _listWidth + MediaQuery.paddingOf(context).right,
+                width * 0.55,
+              )
+            : 0.0;
+        final sheetHeight = isOpen && isUpright ? height * 0.55 : 0.0;
+
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            // The video ends where the list starts, in one jump: resizing it
+            // step by step would stutter.
+            Positioned(
+              left: 0,
+              top: 0,
+              right: sideWidth,
+              bottom: sheetHeight,
+              child: MediaQuery.removePadding(
+                context: context,
+                removeRight: isOpen && !isUpright,
+                removeBottom: isOpen && isUpright,
+                child: FocusTraversalGroup(child: player),
+              ),
+            ),
+            if (isOpen)
+              Positioned(
+                left: isUpright ? 0 : null,
+                top: isUpright ? null : 0,
+                right: 0,
+                bottom: 0,
+                width: isUpright ? null : sideWidth,
+                height: isUpright ? sheetHeight : null,
+                child: MediaQuery.removePadding(
+                  context: context,
+                  removeLeft: !isUpright,
+                  removeTop: isUpright,
+                  child: ClipRRect(
+                    borderRadius: isUpright
+                        ? const BorderRadius.vertical(top: Radius.circular(16))
+                        : BorderRadius.zero,
+                    child: list,
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
 
 enum _Tab { onNow, favorites, recent }
 
@@ -83,7 +155,7 @@ class _ChannelPanelState extends ConsumerState<ChannelPanel> {
         ),
     };
 
-    Widget button(_Tab value, String label, [int? count]) => _TabButton(
+    Widget button(_Tab value, String label, [int? count]) => FilterButton(
           label: label,
           count: count,
           isSelected: value == tab,
@@ -301,82 +373,6 @@ class _ChannelRow extends ConsumerWidget {
                 style: small.copyWith(fontWeight: FontWeight.w600),
               ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-/// "Favorites 4"
-class _TabButton extends StatelessWidget {
-  const _TabButton({
-    required this.label,
-    required this.count,
-    required this.isSelected,
-    required this.onPressed,
-  });
-
-  final String label;
-  final int? count;
-  final bool isSelected;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = FlowColors.of(context);
-    final foreground =
-        isSelected ? colors.onSelected : theme.colorScheme.onSurface;
-
-    return MergeSemantics(
-      child: Semantics(
-        selected: isSelected,
-        child: OutlinedButton(
-          onPressed: onPressed,
-          style: OutlinedButton.styleFrom(
-            backgroundColor: isSelected ? colors.selected : null,
-            foregroundColor: foreground,
-            minimumSize: const Size(0, 36),
-            padding: const EdgeInsets.symmetric(horizontal: 13),
-            // Looks 36 high, but can be pressed on 48.
-            tapTargetSize: MaterialTapTargetSize.padded,
-            visualDensity: VisualDensity.standard,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(9),
-            ),
-            textStyle: theme.textTheme.labelLarge
-                ?.copyWith(fontSize: 13, fontWeight: FontWeight.w600),
-          ).copyWith(
-            side: WidgetStateProperty.resolveWith(
-              (states) => states.contains(WidgetState.focused)
-                  ? BorderSide(color: theme.colorScheme.onSurface, width: 2)
-                  : BorderSide(
-                      color:
-                          isSelected ? colors.selected : colors.controlBorder,
-                    ),
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            spacing: 7,
-            children: [
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              if (count != null)
-                Text(
-                  '$count',
-                  style: TextStyle(
-                    color: isSelected ? foreground : colors.muted,
-                    fontWeight: FontWeight.w400,
-                  ),
-                ),
-            ],
-          ),
         ),
       ),
     );

@@ -9,6 +9,7 @@ class ListedEvent {
     required this.title,
     this.teams = const [],
     this.isHomeKnown = false,
+    this.isWomens = false,
     this.start,
     this.end,
     this.clock,
@@ -26,6 +27,10 @@ class ListedEvent {
 
   /// Whether the second team is known to be the one that plays at home.
   final bool isHomeKnown;
+
+  /// Whether it says that women play. Only for college basketball: elsewhere
+  /// they have leagues of their own, or it is part of the names of the teams.
+  final bool isWomens;
 
   /// In UTC. Null if the name has a time, but no date.
   final DateTime? start;
@@ -53,24 +58,29 @@ final _idle = RegExp(
   r'\bno (scheduled |live )?(events?|match(es)?|games?|court)\b'
   r'|\b(events?|match|game) tba\b|\boffline\b|\breplay available\b'
   r'|\bsin eventos?\b|\bkein (event|spiel)\b'
-  // Parked in the far future: "(2098 12 31 08:00:02)".
+  // Parked in the far future: "(2097 11 30 09:00:05)".
   r'|\(20[5-9]\d \d\d \d\d ',
   caseSensitive: false,
 );
 
 /// Whether [name] is that of a channel that is only used for single events, but
-/// has none at the moment: "NFL 17: No Event Scheduled", "MLB 02 :".
+/// has none at the moment: "NFL 71: No Event Scheduled", "MLB 62 :".
 ///
-/// Regular channels can have a number as well: "BBC 1" is not one of these.
-bool isIdleSlot(String name) {
+/// Regular channels can have a number as well: "BBC 1" is not one of these. If
+/// there is only a number to go by, a channel with a [guideId] is a regular
+/// one: the TV guide has no use for the others.
+bool isIdleSlot(String name, {String? guideId}) {
   if (name.length > _longestName) return false;
   if (_idle.hasMatch(name)) return true;
   final slot = _bareSlot.firstMatch(_plainText(name));
-  return slot != null &&
-      (slot[1] != null || slot[3] != null || _eventSlot.hasMatch(slot[2]!));
+  if (slot == null) return false;
+  if (slot[1] != null || slot[3] != null) return true;
+  return _isEmpty(guideId) && _eventSlot.hasMatch(slot[2]!);
 }
 
-/// ":NBA 09", "HBO 03:", "VIX+ 02 |", "UFC 01"
+bool _isEmpty(String? guideId) => guideId == null || guideId.isEmpty;
+
+/// ":NBA 79", "Arena 03:", "Arena+ 02 |", "UFC 71"
 final _bareSlot = RegExp(
   r'^(:)?\s?([\p{L}\p{N}_+() /-]{1,30}?\s?\d{1,3}\)?)'
   r'\s?([:|]\s?(?:TB[AD]|N/?A|-)?)?$',
@@ -80,10 +90,10 @@ final _bareSlot = RegExp(
 
 /// Whether a channel called [name] is only used for single events, by the way it
 /// is counted: "NFL 17: Eagles vs Texans", "LIVE EVENT 26 Main Stage". Not every
-/// one of them can be told from its name.
-bool isEventChannel(String name) {
-  if (isIdleSlot(name)) return true;
-  if (name.length > _longestName) return false;
+/// one of them can be told from its name. For [guideId] see [isIdleSlot].
+bool isEventChannel(String name, {String? guideId}) {
+  if (isIdleSlot(name, guideId: guideId)) return true;
+  if (name.length > _longestName || !_isEmpty(guideId)) return false;
   final text = _plainText(name).replaceFirst(_decoration, '');
   final slot = _firstNumber.firstMatch(text);
   return slot != null && _eventSlot.hasMatch(slot[0]!);
@@ -96,10 +106,12 @@ final _firstNumber = RegExp(
 );
 
 /// A channel that is there for single events. They are counted with two or
-/// three digits, "HBO 03" and "NCAAF 001", or the name says it.
+/// three digits, "Arena 03" and "NCAAF 001", or the name says it. "Sky Sports
+/// Main Event 1" is a regular channel.
 final _eventSlot = RegExp(
   r'(?:^|\D)0\d{1,2}\)?$|\+\s?\d{2,3}\)?$'
-  r'|\b(?:NFL|W?NBA|NHL|MLB|MiLB|NCAA[A-Z]?|CFB|CBB|EPL|UFC|PPV|Events?|Game'
+  r'|\b(?:NFL|W?NBA|NHL|MLB|MiLB|NCAA[A-Z]?|CFB|CBB|EPL|UFC|PPV'
+  r'|(?<!\bMain )Events?|Game'
   r'|Match|Fixtures)\s?(?:4K\s?)?\d{1,3}\)?$',
   caseSensitive: false,
 );
@@ -229,6 +241,9 @@ ListedEvent? parseEventName(
     title: title,
     teams: teams,
     isHomeKnown: game?.isHomeKnown ?? false,
+    isWomens: league == League.ncaab &&
+        (isAboutWomen(name) ||
+            !_men.hasMatch(name) && isAboutWomen(group ?? '')),
     start: start,
     end: time.end,
     clock: clock,
@@ -414,6 +429,20 @@ final _round = RegExp(
 final _unknownTeam =
     RegExp(r'^(?:TB[ACD]|\?+|(?:Winner|Loser)\b.*)$', caseSensitive: false);
 
+/// Whether [text] says that women play: "NCAAW 01", "Duke (W)", "College
+/// Women's Basketball". Not if it names the men as well.
+bool isAboutWomen(String text) =>
+    _women.hasMatch(text) && !_men.hasMatch(text);
+
+final _women = RegExp(
+  r'\b(?:wom[ae]n|ladies|NCAA ?W(?:BB?)?(?![a-z])|WCBB)|[\[(]W[\])]',
+  caseSensitive: false,
+);
+final _men = RegExp(
+  r'\b(?:men\b|NCAA ?M(?:BB?)?(?![a-z]))|[\[(]M[\])]',
+  caseSensitive: false,
+);
+
 /// Women, reserves, juniors.
 final _squad = RegExp(r'^(?:W|B|II|U\d\d)$');
 
@@ -448,7 +477,7 @@ const _leagueWords = [
   (
     League.ncaab,
     false,
-    'NCAA ?[BMW]|NCAA ?[MW]BB|CBB|March Madness'
+    'NCAA ?[BMW]|NCAA ?[MW]BB?|W?CBB|March Madness'
         "|(?:College|NCAA)(?: (?:Men|Women)'?s)? Basketball"
   ),
   (League.other, false, 'G[ -]League'),

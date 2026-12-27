@@ -8,6 +8,7 @@ import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/screens/player/fullscreen_player_screen.dart';
 import 'package:flowtv/presentation/widgets/today/channel_panel.dart';
 import 'package:flowtv/presentation/widgets/today/event_tile.dart';
+import 'package:flowtv/presentation/widgets/video_player_controls.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -165,6 +166,102 @@ void main() {
     expect(find.text('ESC to exit fullscreen'), findsOneWidget);
   });
 
+  group('try another feed', () {
+    final button = find.byTooltip('Try another feed');
+
+    testWidgets('goes on to the next feed of the event', (tester) async {
+      final controller =
+          await pumpFullscreen(tester, current: raiders.feeds.first.channel);
+      for (final id in [101, 102, 100]) {
+        await tester.tap(button);
+        await wait(tester, 500);
+        expect(container.read(currentChannelProvider)?.id, id);
+      }
+      await finish(tester, controller);
+    });
+
+    testWidgets('is only there if there is one', (tester) async {
+      await pumpFullscreen(tester, current: broncos.feeds.first.channel);
+      expect(button, findsNothing);
+      container.read(currentChannelProvider.notifier).select(espn);
+      await tester.pump();
+      expect(button, findsNothing);
+    });
+
+    for (final (size, scale, hasList, hasLabel) in const [
+      (Size(1280, 752), 1.0, false, true),
+      (Size(1280, 752), 1.0, true, true),
+      (Size(1280, 752), 1.5, true, true),
+      (Size(960, 600), 1.0, false, true),
+      (Size(960, 600), 1.0, true, true),
+      (Size(960, 600), 1.5, false, true),
+      (Size(960, 600), 1.5, true, false),
+      (Size(800, 1232), 1.5, true, true),
+    ]) {
+      testWidgets(
+          'leaves room for the others at $size x $scale'
+          '${hasList ? ' next to the list' : ''}', (tester) async {
+        await pumpFullscreen(
+          tester,
+          size: size,
+          textScale: scale,
+          current: raiders.feeds.first.channel,
+        );
+        if (hasList) {
+          container.read(channelPanelOpenProvider.notifier).toggle();
+          await tester.pump();
+        }
+        var end = 0.0;
+        for (final tooltip in [
+          'Play',
+          'Back to ESPN',
+          'Try another feed',
+          'Refresh Stream',
+          'Mute',
+          hasList ? 'Close the channel list' : 'Channel list',
+          'Quality & Settings',
+          'Exit fullscreen',
+        ]) {
+          final found = find.descendant(
+            of: find.byType(VideoPlayerControls),
+            matching: find.byTooltip(tooltip),
+          );
+          expect(found.hitTestable(), findsOneWidget, reason: tooltip);
+          final rect = tester.getRect(found);
+          expect(rect.shortestSide, greaterThanOrEqualTo(48), reason: tooltip);
+          expect(rect.left, greaterThanOrEqualTo(end), reason: tooltip);
+          end = rect.right;
+        }
+        expect(end, lessThanOrEqualTo(tester.getRect(find.byType(Video)).right));
+        expect(
+          find.text('Try another feed'),
+          hasLabel ? findsOneWidget : findsNothing,
+        );
+      });
+    }
+  });
+
+  testWidgets('the hint about the ESC key can be read, and is only there while '
+      'it is right', (tester) async {
+    await pumpFullscreen(tester);
+    final hint = find.text('ESC to exit fullscreen');
+    final fill = tester.widget<Container>(
+      find.ancestor(of: hint, matching: find.byType(Container)).first,
+    );
+    // Over a white picture.
+    final background = Color.alphaBlend(
+      (fill.decoration! as BoxDecoration).color!,
+      Color.alphaBlend(overVideoShade, Colors.white),
+    );
+    // White on it has a contrast of 4.5.
+    expect(background.computeLuminance(), lessThan(0.183));
+
+    // Now the key closes the list.
+    container.read(channelPanelOpenProvider.notifier).toggle();
+    await tester.pump();
+    expect(hint, findsNothing);
+  });
+
   testWidgets('a tap on the video hides the controls and brings them back',
       (tester) async {
     await pumpFullscreen(tester);
@@ -263,12 +360,16 @@ void main() {
       expect(tester.element(find.byType(Video)), same(video));
     });
 
-    testWidgets('lies over the video on a narrow screen', (tester) async {
-      await pumpFullscreen(tester, size: const Size(690, 800));
+    testWidgets('comes up from the bottom on an upright screen',
+        (tester) async {
+      await pumpFullscreen(tester, size: const Size(800, 1200));
+      final video = tester.element(find.byType(Video));
       await openList(tester);
-      expect(tester.getSize(find.byType(Video)), const Size(690, 800));
+      expect(tester.getRect(find.byType(Video)),
+          rectMoreOrLessEquals(const Rect.fromLTWH(0, 0, 800, 540)));
       expect(tester.getRect(find.byType(ChannelPanel)),
-          const Rect.fromLTWH(330, 0, 360, 800));
+          rectMoreOrLessEquals(const Rect.fromLTWH(0, 540, 800, 660)));
+      expect(tester.element(find.byType(Video)), same(video));
     });
 
     testWidgets('stays open when something is played from it', (tester) async {
@@ -352,16 +453,13 @@ void main() {
       expect(container.read(channelPanelOpenProvider), isFalse);
     });
 
-    for (final size in const [Size(700, 500), Size(690, 500), screen]) {
+    for (final size in const [Size(700, 500), Size(600, 800), screen]) {
       testWidgets('has room for large texts at $size', (tester) async {
         await pumpFullscreen(tester, size: size, textScale: 1.5);
         await openList(tester);
         await tester.tap(inPanel(find.text('Favorites')));
         await tester.pump();
-        if (size.width >= 700) {
-          expect(find.byTooltip('Exit fullscreen').hitTestable(),
-              findsOneWidget);
-        }
+        expect(find.byTooltip('Exit fullscreen').hitTestable(), findsOneWidget);
       });
     }
   });

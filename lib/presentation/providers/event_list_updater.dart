@@ -168,7 +168,7 @@ class EventListUpdater {
     final db = DatabaseService.instance;
     final channels = db.channels;
     final rows = await (db.selectOnly(channels)
-          ..addColumns([channels.name, channels.group])
+          ..addColumns([channels.name, channels.group, channels.epgId])
           ..where(channels.playlistId.equals(playlist.id) &
               channels.isVod.not()))
         .get();
@@ -177,7 +177,7 @@ class EventListUpdater {
     // none left.
     final hasEvents = rows.any((row) {
       final name = row.read(channels.name)!;
-      return isEventChannel(name) ||
+      return isEventChannel(name, guideId: row.read(channels.epgId)) ||
           parseEventName(name, group: row.read(channels.group), now: now) !=
               null;
     });

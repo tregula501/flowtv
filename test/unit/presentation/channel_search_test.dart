@@ -39,12 +39,26 @@ void main() {
       league: League.nhl,
       start: testNow.add(const Duration(hours: 2)),
       firstChannel: 10);
+  final fight = SportEvent(
+    id: 'fight',
+    league: League.fights,
+    title: 'Smith vs Jones',
+    start: testNow.subtract(const Duration(hours: 1)),
+    end: testNow.add(const Duration(hours: 2)),
+    feeds: [
+      EventFeed(channel: listedChannel(20, 'PPV 01: Main'), label: 'Español'),
+    ],
+  );
   final channels = <Channel>[
+    listedChannel(30, 'Sports 01'),
+    listedChannel(31, 'Sports 03:'),
     listedChannel(1, 'Channel 20', group: 'US SPORTS', epgId: 'c20'),
     listedChannel(2, 'NFL 01: CHI @ GB', group: 'NFL'),
     listedChannel(3, 'Télé Sport', group: 'Français'),
     listedChannel(4, 'Movies', isFavorite: true, epgId: 'movies'),
     listedChannel(5, 'Other', epgId: 'none'),
+    // Numbered like the first two, but with a guide.
+    listedChannel(32, 'Sports 02', epgId: 's2'),
   ];
 
   late ProviderContainer container;
@@ -59,7 +73,7 @@ void main() {
         container = ProviderContainer(
           overrides: todayOverrides(
             // The one that is on is not the first in the list.
-            events: [later, over, game],
+            events: [later, over, game, fight],
             channels: channels,
             programs: [
               testProgram('movies', 'The Big Sleep',
@@ -119,9 +133,25 @@ void main() {
       search(async, 'montreal');
       expect(events(), ['Canadiens at Bruins']);
       search(async, 'n');
-      expect(events(), ['Bears at Packers', 'Canadiens at Bruins']);
+      expect(events(),
+          ['Bears at Packers', 'Smith vs Jones', 'Canadiens at Bruins']);
       search(async, 'nhl bruins');
       expect(events(), ['Canadiens at Bruins']);
+    });
+  });
+
+  test('events by the name of a feed', () {
+    withSearch((async) {
+      search(async, 'espanol');
+      expect(events(), ['Smith vs Jones']);
+    });
+  });
+
+  test('channels that wait for an event come last', () {
+    withSearch((async) {
+      search(async, 'sport');
+      expect(found(),
+          ['Channel 20', 'Télé Sport', 'Sports 02', 'Sports 01', 'Sports 03:']);
     });
   });
 
@@ -129,9 +159,13 @@ void main() {
     withSearch((async) {
       for (final query in ['', '   ', ' - ']) {
         search(async, query);
-        expect(found(), hasLength(6), reason: '"$query"');
+        expect(container.read(isSearchingProvider), isFalse);
+        expect(found(), hasLength(10), reason: '"$query"');
         expect(events(), isEmpty);
       }
+      search(async, 'xyz');
+      expect(container.read(isSearchingProvider), isTrue);
+      search(async, '');
       container.read(selectedGroupProvider.notifier).select(favoritesFilterKey);
       expect(found(), ['Movies']);
       // Searching looks in all of them.

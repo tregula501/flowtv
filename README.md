@@ -23,12 +23,13 @@ A modern, cross-platform IPTV streaming application with EPG (Electronic Program
 - **Multi-View** - Watch up to 4 channels simultaneously
 
 ### User Experience
+- **Today Screen** - Opens with the games that are on now, later today and tomorrow, found in the channel names of your playlist and in the TV guide. Each game lists all channels that show it, so you can try another feed when one freezes
 - **TiviMate-Inspired UI** - Clean, intuitive interface with dark and light themes
 - **Progress Indicators** - Real-time progress bars for EPG and playlist loading
 - **Playlist Management** - Edit, refresh, and manage playlists with visual feedback
 - **Full Keyboard Navigation** - Desktop-optimized controls
 - **D-Pad Navigation** - Ready for TV remotes
-- **Channel Search** - Search channels and EPG programs
+- **Search** - Find teams, channels, categories and what is on now
 - **Favorites** - Quick access to your preferred channels
 
 ### Casting
@@ -128,12 +129,14 @@ flutter build windows --release
 |-----|--------|
 | `Space` | Play/Pause |
 | `F` | Toggle Fullscreen |
+| `C` | Show/Hide the Channel List (in Fullscreen) |
+| `Backspace` | Back to the Previous Channel |
 | `M` | Mute/Unmute |
-| `Up/Down` | Volume |
-| `Left/Right` | Seek (VOD) |
-| `Esc` | Exit Fullscreen / Back |
+| `A` | Change the Aspect Ratio |
+| `P` | Picture-in-Picture |
 | `Ctrl+F` | Search |
-| `1-9` | Quick channel switch |
+| `Esc` | Clear the Search, Close the Channel List, Exit Fullscreen |
+| `1-4` | Choose which Channel You Hear (in Multi-View) |
 
 ## Project Structure
 

@@ -22,7 +22,7 @@ class LeagueFilter extends ConsumerWidget {
     final l10n = AppLocalizations.of(context)!;
     final selected = ref.watch(leagueFilterProvider);
 
-    Widget button(League? league, String label, int count) => _FilterButton(
+    Widget button(League? league, String label, int count) => FilterButton(
           label: label,
           count: count,
           isSelected: league == selected,
@@ -55,16 +55,18 @@ class LeagueFilter extends ConsumerWidget {
   }
 }
 
-class _FilterButton extends StatelessWidget {
-  const _FilterButton({
+/// "NFL 9": one of several buttons in a row that each select a list.
+class FilterButton extends StatelessWidget {
+  const FilterButton({
+    super.key,
     required this.label,
-    required this.count,
+    this.count,
     required this.isSelected,
     required this.onPressed,
   });
 
   final String label;
-  final int count;
+  final int? count;
   final bool isSelected;
   final VoidCallback onPressed;
 
@@ -107,16 +109,24 @@ class _FilterButton extends StatelessWidget {
             ),
           ),
           child: Row(
+            mainAxisSize: MainAxisSize.min,
             spacing: 7,
             children: [
-              Text(label),
-              Text(
-                '$count',
-                style: TextStyle(
-                  color: isSelected ? foreground : colors.muted,
-                  fontWeight: FontWeight.w400,
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (count != null)
+                Text(
+                  '$count',
+                  style: TextStyle(
+                    color: isSelected ? foreground : colors.muted,
+                    fontWeight: FontWeight.w400,
+                  ),
+                ),
             ],
           ),
         ),

@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -27,10 +26,6 @@ class FullscreenPlayerScreen extends ConsumerStatefulWidget {
 
 class _FullscreenPlayerScreenState extends ConsumerState<FullscreenPlayerScreen>
     with AutoHideControls {
-  /// On a narrower screen the channel list lies over the video. Next to it, the
-  /// video would become too small.
-  static const _minWidthForBoth = 700.0;
-
   @override
   void initState() {
     super.initState();
@@ -65,7 +60,6 @@ class _FullscreenPlayerScreenState extends ConsumerState<FullscreenPlayerScreen>
     });
     final hasChannel =
         ref.watch(currentChannelProvider.select((channel) => channel != null));
-    final isListOpen = ref.watch(channelPanelOpenProvider);
 
     if (!hasChannel) {
       return Scaffold(
@@ -88,45 +82,11 @@ class _FullscreenPlayerScreenState extends ConsumerState<FullscreenPlayerScreen>
         onHover: (_) => showControls(),
         child: Shortcuts(
           shortcuts: spacePresses,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final width = constraints.maxWidth;
-              final listWidth = min(
-                channelPanelWidth + MediaQuery.paddingOf(context).right,
-                width,
-              );
-              final isBeside = isListOpen && width >= _minWidthForBoth;
-              return Stack(
-                fit: StackFit.expand,
-                children: [
-                  // The video ends where the list starts, in one jump: resizing
-                  // it step by step would stutter.
-                  Positioned(
-                    left: 0,
-                    top: 0,
-                    bottom: 0,
-                    right: isBeside ? listWidth : 0,
-                    child: MediaQuery.removePadding(
-                      context: context,
-                      removeRight: isBeside,
-                      child: FocusTraversalGroup(child: _buildPlayer()),
-                    ),
-                  ),
-                  if (isListOpen)
-                    Positioned(
-                      top: 0,
-                      bottom: 0,
-                      right: 0,
-                      width: listWidth,
-                      child: MediaQuery.removePadding(
-                        context: context,
-                        removeLeft: true,
-                        child: keepsControls(child: const ChannelPanel()),
-                      ),
-                    ),
-                ],
-              );
-            },
+          // Its node would swallow all loose texts, the title among them.
+          includeSemantics: false,
+          child: PlayerWithChannelList(
+            player: _buildPlayer(),
+            list: keepsControls(child: const ChannelPanel()),
           ),
         ),
       ),
@@ -191,12 +151,15 @@ class _FullscreenPlayerScreenState extends ConsumerState<FullscreenPlayerScreen>
   }
 }
 
-class _TitleBar extends StatelessWidget {
+class _TitleBar extends ConsumerWidget {
   const _TitleBar();
 
   @override
-  Widget build(BuildContext context) {
-    final hasEscKey = !Platform.isAndroid && !Platform.isIOS;
+  Widget build(BuildContext context, WidgetRef ref) {
+    // The key closes the list first.
+    final escLeavesFullscreen = !Platform.isAndroid &&
+        !Platform.isIOS &&
+        !ref.watch(channelPanelOpenProvider);
     return PlayerButtonTheme(
       overVideo: true,
       child: Padding(
@@ -205,12 +168,12 @@ class _TitleBar extends StatelessWidget {
           builder: (context, constraints) => Row(
             children: [
               const Expanded(child: PlayerTitle(overVideo: true)),
-              if (hasEscKey &&
+              if (escLeavesFullscreen &&
                   constraints.maxWidth >=
                       MediaQuery.textScalerOf(context).scale(560))
                 const _EscHint(),
-              const FavoriteButton(),
-              const CastButton(),
+              const PlayerFavoriteButton(),
+              const CastButton(iconColor: Colors.white),
             ],
           ),
         ),
@@ -228,7 +191,7 @@ class _EscHint extends StatelessWidget {
       margin: const EdgeInsets.symmetric(horizontal: 12),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.2),
+        color: Colors.black.withValues(alpha: 0.4),
         borderRadius: BorderRadius.circular(4),
       ),
       child: Text(

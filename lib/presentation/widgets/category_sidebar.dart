@@ -6,7 +6,6 @@ import '../../core/navigation/transitions.dart';
 import '../../core/themes/flow_colors.dart';
 import '../../data/datasources/local/drift/app_database.dart' show Channel;
 import '../../domain/entities/sport_event.dart';
-import '../../domain/services/event_names.dart';
 import '../../l10n/app_localizations.dart';
 import '../providers/channel_provider.dart';
 import '../providers/playlist_provider.dart';
@@ -36,6 +35,7 @@ class ChannelCategory {
 final channelCategoriesProvider = Provider<List<ChannelCategory>>((ref) {
   final channels = ref.watch(channelsProvider).value ?? const <Channel>[];
   final eventsByChannel = ref.watch(eventsByChannelProvider);
+  final idle = ref.watch(idleChannelIdsProvider);
   final schedule =
       ref.watch(todayScheduleProvider).value ?? const TodaySchedule();
   final today = {
@@ -54,7 +54,7 @@ final channelCategoriesProvider = Provider<List<ChannelCategory>>((ref) {
             for (final event in eventsByChannel[channel.id] ?? const <SportEvent>[])
               if (today.contains(event.id)) event.id,
         }.length,
-        league: _leagueOf(channels, eventsByChannel),
+        league: _leagueOf(channels, eventsByChannel, idle),
       ),
   ];
 
@@ -80,6 +80,7 @@ final channelCategoriesProvider = Provider<List<ChannelCategory>>((ref) {
 League? _leagueOf(
   List<Channel> channels,
   Map<int, List<SportEvent>> eventsByChannel,
+  Set<int> idle,
 ) {
   final found = <League, int>{};
   for (final channel in channels) {
@@ -98,8 +99,8 @@ League? _leagueOf(
 
   bool isMostly(int count) => count * 2 >= channels.length;
   if (isMostly(slots)) return league;
-  final idle = channels.where((channel) => isIdleSlot(channel.name)).length;
-  return isMostly(slots + idle) ? league : null;
+  final waiting = channels.where((channel) => idle.contains(channel.id)).length;
+  return isMostly(slots + waiting) ? league : null;
 }
 
 /// Where to go: the start screen, lists of channels, and other screens.
@@ -109,7 +110,7 @@ class CategorySidebar extends ConsumerWidget {
   static const double width = 224;
   static const double narrowWidth = 72;
 
-  /// Only the icons, to leave more room for the rest.
+  /// With the names under the icons, to leave more room for the rest.
   final bool isNarrow;
 
   /// Called whenever the user picks a list, also the one that is open already.
@@ -124,8 +125,7 @@ class CategorySidebar extends ConsumerWidget {
     final favorites =
         ref.watch(favoriteChannelsProvider.select((list) => list.length));
     // While searching, what is shown is none of these.
-    final isSearching =
-        ref.watch(channelSearchQueryProvider.select((q) => q.isNotEmpty));
+    final isSearching = ref.watch(isSearchingProvider);
     final selected = ref.watch(selectedGroupProvider);
 
     Widget list(String? group, String label, {IconData? icon, int? count}) =>
@@ -193,6 +193,7 @@ class CategorySidebar extends ConsumerWidget {
                 },
               ),
             ),
+            const Divider(height: 1),
             screen(l10n.multiView, Icons.window_outlined, const MultiViewScreen()),
             screen(l10n.settings, Icons.settings_outlined, const SettingsScreen()),
           ],
@@ -283,14 +284,6 @@ class _SidebarRow extends StatelessWidget {
   final int? count;
   final bool isSelected;
 
-  static final _notALetter = RegExp(r'[^\p{L}\p{N}]', unicode: true);
-
-  /// In place of an icon: "ML" for "MLB Baseball".
-  String get _initials {
-    final letters = label.replaceAll(_notALetter, '');
-    return (letters.isEmpty ? label : letters).characters.take(2).toString();
-  }
-
   @override
   Widget build(BuildContext context) {
     final colors = FlowColors.of(context);
@@ -308,9 +301,9 @@ class _SidebarRow extends StatelessWidget {
       isSelected: isSelected ? true : null,
       color: isSelected ? colors.selected : Colors.transparent,
       child: Container(
-        constraints: const BoxConstraints(minHeight: 44),
+        constraints: BoxConstraints(minHeight: isNarrow ? 52 : 44),
         padding: isNarrow
-            ? const EdgeInsetsDirectional.only(end: 3)
+            ? const EdgeInsetsDirectional.fromSTEB(1, 4, 4, 4)
             : const EdgeInsetsDirectional.fromSTEB(13, 4, 16, 4),
         alignment: isNarrow ? Alignment.center : null,
         decoration: BoxDecoration(
@@ -322,13 +315,18 @@ class _SidebarRow extends StatelessWidget {
           ),
         ),
         child: isNarrow
-            ? Semantics(
-                label: label,
-                child: ExcludeSemantics(
-                  child: icon == null
-                      ? Text(_initials, style: text)
-                      : Icon(icon, size: 20, color: secondary),
-                ),
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (icon != null) Icon(icon, size: 20, color: secondary),
+                  Text(
+                    label,
+                    textAlign: TextAlign.center,
+                    maxLines: icon == null ? 2 : 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.copyWith(fontSize: 10, height: 1.3),
+                  ),
+                ],
               )
             : Row(
                 children: [
@@ -361,7 +359,7 @@ class _SidebarRow extends StatelessWidget {
     if (!isNarrow) return row;
     return Tooltip(
       message: label,
-      // The icon says it already.
+      // For names that do not fit. Screen readers get all of them anyway.
       excludeFromSemantics: true,
       child: row,
     );

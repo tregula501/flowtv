@@ -59,7 +59,7 @@ class SearchResults extends ConsumerWidget {
               count: channels.length,
               compact: compact,
             ),
-            _SliverChannels(channels: idleLast(channels), compact: compact),
+            _SliverChannels(channels: channels, compact: compact),
           ],
           const SliverPadding(padding: EdgeInsets.only(bottom: 16)),
         ],
@@ -83,9 +83,16 @@ class _SliverChannels extends ConsumerWidget {
     Widget item(BuildContext context, int index) {
       final channel = channels[index];
       final isPlaying = channel.id == currentId;
-      void watch() => ref.read(watchControllerProvider).watch(channel);
-      void toggleFavorite() =>
-          ref.read(channelManagerProvider).toggleFavorite(channel.id);
+      void watch() {
+        if (!ref.read(pageClicksProvider).accepts()) return;
+        ref.read(watchControllerProvider).watch(channel);
+      }
+
+      void toggleFavorite() {
+        if (!ref.read(pageClicksProvider).accepts()) return;
+        ref.read(channelManagerProvider).toggleFavorite(channel.id);
+      }
+
       if (compact) {
         return _ChannelRow(
           key: ValueKey(channel.id),

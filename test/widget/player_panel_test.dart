@@ -15,6 +15,7 @@ import 'package:flowtv/presentation/screens/player/mobile_player_screen.dart';
 import 'package:flowtv/presentation/screens/player/player_screen.dart';
 import 'package:flowtv/presentation/widgets/today/channel_panel.dart';
 import 'package:flowtv/presentation/widgets/today/event_tile.dart';
+import 'package:flowtv/presentation/widgets/today/feed_bar.dart';
 import 'package:flowtv/presentation/widgets/video_player_controls.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -61,6 +62,20 @@ final _packers = testEvent(
   firstChannel: 400,
 );
 final _events = [_blazers, _raiders, _broncos, _packers];
+
+/// [event] with ESPN as its first feed, which the guide says shows it.
+SportEvent _onEspn(SportEvent event) => SportEvent(
+      id: event.id,
+      league: event.league,
+      teams: event.teams,
+      title: event.title,
+      start: event.start,
+      end: event.end,
+      feeds: [
+        EventFeed(channel: _espn, label: 'ESPN', isNetwork: true),
+        ...event.feeds,
+      ],
+    );
 
 class _FixedNow extends NowNotifier {
   @override
@@ -532,12 +547,24 @@ void main() {
       await app.finish();
     });
 
-    testWidgets('tells two feeds of the same event apart', (tester) async {
+    testWidgets('is still the one before the event after trying its feeds',
+        (tester) async {
       final app = await pumpPanel(tester);
       await app.tap(find.text('Try another feed'));
       await app.tap(find.text('Try another feed'));
-      expect(find.byTooltip('Back to NFL 01'), findsOneWidget);
+      await app.tap(find.byTooltip('Back to ESPN'));
+      expect(app.currentId, _espn.id);
       await app.finish();
+    });
+
+    testWidgets('has its name on the button if there is room for it',
+        (tester) async {
+      final app = await pumpPanel(tester);
+      expect(find.text('ESPN'), findsOneWidget);
+      tester.view.physicalSize = const Size(360, 750);
+      await app.wait(100);
+      expect(find.text('ESPN'), findsNothing);
+      expect(find.byTooltip('Back to ESPN').hitTestable(), findsOneWidget);
     });
 
     testWidgets('is not there if there was none', (tester) async {
@@ -592,26 +619,38 @@ void main() {
 
     testWidgets('finds another feed if the TV channel shows something else',
         (tester) async {
-      SportEvent onEspn(SportEvent event) => SportEvent(
-            id: event.id,
-            league: event.league,
-            teams: event.teams,
-            title: event.title,
-            start: event.start,
-            end: event.end,
-            feeds: [
-              EventFeed(channel: _espn, label: 'ESPN', isNetwork: true),
-              ...event.feeds,
-            ],
-          );
       final app = await pumpPanel(
         tester,
         current: _espn,
-        events: [onEspn(_blazers), onEspn(_raiders)],
+        events: [_onEspn(_blazers), _onEspn(_raiders)],
       );
       expect(find.text('Raiders at Titans'), findsOneWidget);
       await app.tap(find.text('Portland Trail Blazers'));
       expect(app.currentId, _blazers.feeds.first.channel.id);
+      await app.finish();
+    });
+
+    testWidgets('stays on the TV channel that will show an event',
+        (tester) async {
+      final packers = _onEspn(_packers);
+      final app = await pumpPlayer(
+        tester,
+        Consumer(
+          builder: (context, ref, _) => TextButton(
+            onPressed: () => openEvent(ref, packers),
+            child: const Text('Open'),
+          ),
+        ),
+        size: const Size(410, 750),
+        current: _espn,
+        events: [_onEspn(_blazers), packers],
+      );
+      await app.tap(find.text('Open'));
+      expect(app.currentId, _espn.id);
+
+      app.container.read(currentChannelProvider.notifier).select(_news);
+      await app.tap(find.text('Open'));
+      expect(app.currentId, _espn.id);
       await app.finish();
     });
 
@@ -828,6 +867,63 @@ void main() {
       }
     });
 
+    testWidgets('a button without a text has a name for screen readers',
+        (tester) async {
+      final semantics = tester.ensureSemantics();
+      await pumpPhone(tester);
+      expect(
+        tester.getSemantics(find.byIcon(Icons.format_list_bulleted)),
+        isSemantics(
+          tooltip: 'Channel list',
+          isButton: true,
+          hasTapAction: true,
+          hasToggledState: true,
+        ),
+      );
+      semantics.dispose();
+    });
+
+    testWidgets('everything can be seen over a white picture', (tester) async {
+      final app = await pumpPhone(tester, isCasting: true);
+      await app.tap(find.byTooltip('Add to Favorites'));
+      final shade = Color.alphaBlend(overVideoShade, Colors.white);
+      for (final tooltip in [
+        'Remove from Favorites',
+        'Connected to Living Room TV',
+      ]) {
+        final icon = tester.renderObject<RenderParagraph>(find.descendant(
+          of: find.byTooltip(tooltip),
+          matching: find.byType(RichText),
+        ));
+        expect(
+          _contrast(icon.text.style!.color!, shade),
+          greaterThan(3),
+          reason: tooltip,
+        );
+      }
+      final outline = tester
+          .widget<Material>(find
+              .ancestor(
+                of: find.text('Try another feed'),
+                matching: find.byType(Material),
+              )
+              .first)
+          .shape! as RoundedRectangleBorder;
+      expect(
+        _contrast(Color.alphaBlend(outline.side.color, shade), shade),
+        greaterThan(3),
+      );
+    });
+
+    testWidgets('the refresh button can be seen while the channel is loading',
+        (tester) async {
+      final app = await pumpPhone(tester);
+      app.player.show(const PlayerState(isBuffering: true));
+      await app.wait(100);
+      final icon = tester.widget<Icon>(find.byIcon(Icons.refresh));
+      expect(icon.color, Colors.white);
+    });
+
     for (final size in [portrait, landscape]) {
       testWidgets('the buttons are at the edges at $size', (tester) async {
         final app = await pumpPhone(tester, size: size);
@@ -863,9 +959,47 @@ void main() {
       await app.finish();
     });
 
+    testWidgets('swiping goes on from an event that takes longer than expected',
+        (tester) async {
+      final overtime = testEvent(
+        'Arsenal',
+        'Chelsea',
+        league: League.soccer,
+        start: testNow.subtract(const Duration(hours: 4)),
+        feeds: 2,
+        firstChannel: 500,
+      );
+      final app = await pumpPhone(
+        tester,
+        current: overtime.feeds.first.channel,
+        events: [overtime, _blazers, _raiders],
+      );
+      await swipe(app, -200);
+      expect(app.currentId, _blazers.feeds.first.channel.id);
+      await swipe(app, 200);
+      expect(app.currentId, overtime.feeds.first.channel.id);
+      await swipe(app, 200);
+      expect(app.currentId, _raiders.feeds.first.channel.id);
+      await app.finish();
+    });
+
+    testWidgets('swiping works on a channel that is not in the chosen category',
+        (tester) async {
+      final app =
+          await pumpPhone(tester, current: _espn, events: [_packers]);
+      final group = app.container.read(selectedGroupProvider.notifier);
+      group.select('News');
+      await swipe(app, -200);
+      expect(app.currentId, _news.id);
+      // Now it is in the category, but on its own there.
+      await swipe(app, 200);
+      expect(app.currentId, _espn.id);
+      await app.finish();
+    });
+
     testWidgets('swiping skips channels that wait for an event',
         (tester) async {
-      final idle = listedChannel(3, 'NFL 17: No Event Scheduled');
+      final idle = listedChannel(3, 'NFL 71: No Event Scheduled');
       final idleEvent = SportEvent(
         id: 'idle',
         league: League.nfl,
@@ -964,6 +1098,23 @@ void main() {
       expect(app.cast.titles, [_raiders.feeds[1].channel.name]);
       expect(app.opened, isEmpty);
     });
+
+    for (final size in [portrait, landscape]) {
+      testWidgets('while casting a swipe changes nothing at $size',
+          (tester) async {
+        final app = await pumpPhone(tester, size: size, isCasting: true);
+        // Above and below the texts, and between the bars.
+        for (final y in [72.0, size.height - 130]) {
+          for (final dy in [-60.0, 60.0]) {
+            await tester.flingFrom(Offset(size.width - 20, y), Offset(0, dy), 1000);
+            await app.wait();
+          }
+        }
+        expect(app.currentId, _raiders.feeds.first.channel.id);
+        expect(app.cast.titles, isEmpty);
+        expect(app.opened, isEmpty);
+      });
+    }
 
     for (final size in const [Size(320, 568), Size(568, 320), landscape]) {
       testWidgets('has room for large texts at $size', (tester) async {

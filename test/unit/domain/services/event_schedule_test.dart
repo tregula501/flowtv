@@ -134,14 +134,14 @@ void main() {
 
     test('a broadcast in several languages', () {
       final events = build([
-        'US (UFC 06) | UFC 900: EARLY PRELIMS (2026 12 27 20:00:00)',
-        'US (UFC 05) | (PORTUGUESE) UFC 900: EARLY PRELIMS '
+        'US (UFC 76) | UFC 900: EARLY PRELIMS (2026 12 27 20:00:00)',
+        'US (UFC 75) | (PORTUGUESE) UFC 900: EARLY PRELIMS '
             '(2026 12 27 20:00:05)',
-        'US (UFC 07) | (ESPAÑOL) UFC 900: EARLY PRELIMINARES '
+        'US (UFC 77) | (ESPAÑOL) UFC 900: EARLY PRELIMINARES '
             '(2026 12 27 20:00:10)',
       ]);
       expect(titles(events), ['UFC 900: Early Prelims']);
-      expect(labels(events.single), ['UFC 06', 'Portuguese', 'Español']);
+      expect(labels(events.single), ['UFC 76', 'Portuguese', 'Español']);
     });
   });
 
@@ -256,6 +256,42 @@ void main() {
             'EPL 04: Arsenal U21 vs Chelsea U21 27/12 15:00',
           ]),
           hasLength(3));
+    });
+
+    test('the women and the men of two colleges at the same time', () {
+      final names = [
+        'NCAAB 01: Duke vs Iowa (12.27 1:00PM ET)',
+        'NCAAW 01: Duke vs Iowa (12.27 1:00PM ET)',
+        'CBB 01: DUKE @ IOWA • DEC 27, 1:00 PM ET',
+        "NCAA Women's Basketball 02: Duke vs Iowa (12.27 1:00PM ET)",
+      ];
+      for (final order in [names, names.reversed.toList()]) {
+        final events = build(order);
+        expect({
+          for (final event in events) event.title: labels(event).toSet(),
+        }, {
+          'Duke at Iowa': {'NCAAB 01', 'CBB 01'},
+          'Duke Women vs Iowa Women': {
+            'NCAAW 01',
+            "NCAA Women's Basketball 02",
+          },
+        });
+        expect({for (final event in events) event.id}, hasLength(2));
+      }
+      // The names say it already.
+      expect(
+          build(['CBB 01: Duke (W) vs Iowa (W) 12/27 1PM ET']).single.teams,
+          ['Duke (W)', 'Iowa (W)']);
+    });
+
+    test('a channel without a league can show the game of the women', () {
+      final names = [
+        'Event 03: Duke vs Iowa (12.27 1:00PM ET)',
+        'NCAAW 01: Duke vs Iowa (12.27 1:00PM ET)',
+      ];
+      for (final order in [names, names.reversed.toList()]) {
+        expect(titles(build(order)), ['Duke Women vs Iowa Women']);
+      }
     });
 
     test('two shows at the same time', () {
@@ -384,12 +420,17 @@ void main() {
     test('works for a channel with a number, but not for slots and movies', () {
       final event = build([ravens], channels: [
         network(20, 'Sky Sports 1'),
-        network(30, 'NFL 17: No Event Scheduled'),
+        network(30, 'NFL 71: No Event Scheduled'),
         network(40, 'Movie').copyWith(isVod: true),
+        network(50, 'Eurosport 02'),
+        network(60, 'Sky Sports Main Event 1'),
       ], programs: [
-        for (final channel in [20, 30, 40]) program(channel, 'NFL', text),
+        for (final channel in [20, 30, 40, 50, 60])
+          program(channel, 'NFL', text),
       ]).single;
-      expect(labels(event), ['Sky Sports 1', 'NFL 08']);
+      expect(labels(event), [
+        'Sky Sports 1', 'Eurosport 02', 'Sky Sports Main Event 1', 'NFL 08', //
+      ]);
     });
 
     test('has to be at the time of the game', () {
@@ -429,6 +470,29 @@ void main() {
       ]);
       expect([for (final event in events) (event.league, event.feeds.length)],
           [(League.nfl, 1), (League.nhl, 2)]);
+    });
+
+    test('knows the women and the men apart', () {
+      const women = 'NCAAW 01: Duke vs Iowa (12.27 1:00PM ET)';
+      const men = 'NCAAB 01: Duke vs Iowa (12.27 1:00PM ET)';
+      List<List<String>> feeds(List<String> names) => [
+            for (final event in build(names, channels: [
+              network(20, 'Channel 20'),
+              network(21, 'Channel 21'),
+            ], programs: [
+              program(20, "Women's College Basketball", 'Duke at Iowa.'),
+              program(21, 'College Basketball', 'Duke at Iowa.'),
+            ]))
+              labels(event),
+          ];
+      expect(feeds([women, men]), unorderedEquals([
+        ['Channel 20', 'NCAAW 01'],
+        ['Channel 21', 'NCAAB 01'],
+      ]));
+      // Not every list says which one it is.
+      expect(feeds([men]), [
+        ['Channel 20', 'Channel 21', 'NCAAB 01'],
+      ]);
     });
 
     test('knows colleges apart', () {
@@ -509,6 +573,12 @@ void main() {
     expect(titles(events), ['Hawks at Heat', 'Bulls at Nets', 'Lakers at Suns']);
   });
 
+  test('a cup game is still on after extra time and penalties', () {
+    final game = build(['EPL 01: Arsenal vs Chelsea 27/12 15:00']).single;
+    expect(game.isOnAt(game.start.add(const Duration(hours: 2, minutes: 50))),
+        isTrue);
+  });
+
   test('movies and series are not events', () {
     final movie = listedChannel(1, 'Rocky vs Drago 12/27 8:00 PM')
         .copyWith(isVod: true);
@@ -531,7 +601,7 @@ void main() {
 
   test('a playlist without events', () {
     expect(build([]), isEmpty);
-    expect(build(['BBC 1', 'Movies at 9pm', 'NFL 17: No Event Scheduled']),
+    expect(build(['BBC 1', 'Movies at 9pm', 'NFL 71: No Event Scheduled']),
         isEmpty);
   });
 
@@ -624,6 +694,20 @@ void main() {
     });
   });
 
+  test('channels whose event is over', () {
+    final channels = [
+      listedChannel(1, 'NFL 02: Bears vs Packers (12.25 1:00PM ET)'),
+      listedChannel(2, 'NBA 01: Hawks @ Celtics (12.26 5:00PM ET)'),
+      listedChannel(3, 'NBA 02: Suns @ Lakers (12.26 7:00PM ET)'),
+      listedChannel(4, 'NFL 13: Raiders vs Titans (12.27 4:05PM ET)'),
+      listedChannel(5, 'NHL | 09   10pm Canucks @ Flames'),
+      listedChannel(6, 'NFL 71: No Event Scheduled'),
+      listedChannel(7, 'BBC 1', epgId: 'bbc'),
+    ];
+    expect(finishedChannels(channels, eastern(26, 20)), {1, 2});
+    expect(finishedChannels(channels, eastern(26, 23)), {1, 2, 3});
+  });
+
   test('the day a list is about', () {
     expect(listDayAt(eastern(26, 19)), DateTime.utc(2026, 12, 26));
     expect(listDayAt(eastern(27, 3, 59)), DateTime.utc(2026, 12, 26));
@@ -631,7 +715,7 @@ void main() {
   });
 
   test('the label of a channel', () {
-    expect(channelLabel('US: ESPN'), 'ESPN');
+    expect(channelLabel('US: Sport 1'), 'Sport 1');
     expect(channelLabel('UKFHD | Sky Sports F1'), 'Sky Sports F1');
     expect(channelLabel('(US) (FHD)  Channel   20 HD'), '(FHD) Channel 20 HD');
     expect(channelLabel('US: USA Network'), 'USA Network');

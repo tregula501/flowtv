@@ -1,3 +1,4 @@
+import 'package:flowtv/app.dart';
 import 'package:flowtv/core/themes/app_theme.dart';
 import 'package:flowtv/core/themes/flow_colors.dart';
 import 'package:flowtv/data/datasources/local/drift/app_database.dart'
@@ -23,8 +24,10 @@ import 'package:flowtv/presentation/screens/settings/settings_screen.dart';
 import 'package:flowtv/presentation/widgets/category_sidebar.dart';
 import 'package:flowtv/presentation/widgets/channel_grid.dart';
 import 'package:flowtv/presentation/widgets/common/skeleton.dart';
+import 'package:flowtv/presentation/widgets/today/event_tile.dart';
 import 'package:flowtv/presentation/widgets/today/search_results.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
@@ -65,17 +68,28 @@ class _FakeUpdater extends Fake implements EventListUpdater {
   }
 }
 
-class _Casting extends CastControllerNotifier {
+final _casting = CastState(
+  isSupported: true,
+  sessionState: CastSessionState(
+    isConnected: true,
+    connectedDevice: CastDeviceInfo(id: 'tv', name: 'TV'),
+    playbackState: CastPlaybackState.playing,
+  ),
+);
+
+class _Cast extends CastControllerNotifier {
+  _Cast(this.initial);
+
+  final CastState initial;
+
   @override
-  CastState build() => CastState(
-        isSupported: true,
-        sessionState: CastSessionState(
-          isConnected: true,
-          connectedDevice: CastDeviceInfo(id: 'tv', name: 'TV'),
-          playbackState: CastPlaybackState.playing,
-        ),
-      );
+  CastState build() => initial;
+
+  void start() => state = _casting;
 }
+
+Override _cast({CastState initial = const CastState(isSupported: true)}) =>
+    castControllerProvider.overrideWith(() => _Cast(initial));
 
 Playlist _playlist({DateTime? lastRefresh}) => Playlist(
       id: 1,
@@ -157,8 +171,10 @@ Future<ProviderContainer> _pump(
   List<Channel>? channels,
   List<SportEvent>? events,
   List<EpgProgram> programs = const [],
+  DateTime? now,
   DateTime? lastRefresh,
   bool hasPlaylist = true,
+  Set<int> finished = const {},
   List<Override> overrides = const [],
 }) async {
   tester.view.physicalSize = size;
@@ -177,6 +193,8 @@ Future<ProviderContainer> _pump(
         events: events ?? _events,
         channels: channels ?? _channels,
         programs: programs,
+        finished: finished,
+        now: now,
       ),
       playlistsProvider.overrideWith((ref) => Stream.value(
           [if (hasPlaylist) _playlist(lastRefresh: lastRefresh)])),
@@ -217,6 +235,13 @@ Future<void> _search(WidgetTester tester, String text) async {
 
 Future<void> _press(WidgetTester tester, LogicalKeyboardKey key) async {
   await tester.sendKeyEvent(key);
+  await tester.pump();
+  await tester.pump();
+}
+
+/// What the back button of the device does.
+Future<void> _goBack(WidgetTester tester) async {
+  await tester.binding.handlePopRoute();
   await tester.pump();
   await tester.pump();
 }
@@ -348,6 +373,18 @@ void main() {
       expect(find.text('Add Playlist'), findsNothing);
       expect(tester.getCenter(_inSidebar('Settings')).dy, greaterThan(740));
       expect(_inSidebar('Multi-View').hitTestable(), findsOneWidget);
+      // Or a half cut category would seem to be part of them.
+      final line = find.descendant(
+        of: find.byType(CategorySidebar),
+        matching: find.byType(Divider),
+      );
+      expect(
+        tester.getRect(line.last).bottom,
+        tester
+            .getRect(find.ancestor(
+                of: _inSidebar('Multi-View'), matching: find.byType(Pressable)))
+            .top,
+      );
 
       await tester.tap(_inSidebar('Favorites'));
       await tester.pump();
@@ -374,7 +411,7 @@ void main() {
       }
     });
 
-    testWidgets('shows only icons and initials where room is short',
+    testWidgets('puts the names under the icons where room is short',
         (tester) async {
       final semantics = tester.ensureSemantics();
       final container =
@@ -384,11 +421,9 @@ void main() {
       container.read(currentChannelProvider.notifier).select(_espn);
       await tester.pump();
       expect(tester.getSize(find.byType(CategorySidebar)).width, 72);
-      expect(_inSidebar('NFL'), findsNothing);
-      expect(_inSidebar('Ar'), findsOneWidget);
-      expect(find.byTooltip('NFL'), findsOneWidget);
-      expect(find.byTooltip('Arts'), findsOneWidget);
       for (final label in ['Today', 'NFL', 'Arts', 'Settings']) {
+        // Leagues share their icons, and a tooltip takes a long press.
+        expect(_inSidebar(label).hitTestable(), findsOneWidget);
         expect(
           tester.getSemantics(find.descendant(
             of: find.byTooltip(label),
@@ -406,6 +441,22 @@ void main() {
   });
 
   group('header', () {
+    testWidgets('goes by the evening before until 4 AM', (tester) async {
+      for (final (now, label) in [
+        (DateTime(2026, 12, 27, 3, 59), 'Sat, Dec 26'),
+        (DateTime(2026, 12, 27, 4), 'Sun, Dec 27'),
+      ]) {
+        for (final (home, size) in [
+          (const HomeScreen(), _pc),
+          (const MobileHomeScreen(), _phone),
+        ]) {
+          await _pump(tester, home as Widget, size: size, now: now);
+          expect(find.text(label), findsOneWidget, reason: '$home at $now');
+          await tester.pumpWidget(const SizedBox());
+        }
+      }
+    });
+
     testWidgets('says what is shown', (tester) async {
       await _pump(
         tester,
@@ -483,6 +534,55 @@ void main() {
   });
 
   group('search', () {
+    testWidgets('needs more than a space', (tester) async {
+      for (final (home, size) in [
+        (const HomeScreen(), _pc),
+        (const MobileHomeScreen(), _phone),
+      ]) {
+        final container = await _pump(tester, home as Widget, size: size);
+        if (size == _phone) {
+          await tester.tap(find.byTooltip('Search'));
+          await tester.pump();
+        }
+        await _search(tester, ' ');
+        expect(container.read(channelSearchQueryProvider), ' ');
+        expect(find.byType(TodayView), findsOneWidget);
+        expect(find.byType(SearchResults), findsNothing);
+        if (size == _pc) {
+          expect(find.text('Today'), findsNWidgets(2));
+          expect(find.text('Search'), findsNothing);
+          expect(
+            tester
+                .widget<Pressable>(find.ancestor(
+                    of: _inSidebar('Today'), matching: find.byType(Pressable)))
+                .isSelected,
+            isTrue,
+          );
+        }
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('empties the field when something else ends it',
+        (tester) async {
+      for (final (home, size) in [
+        (const HomeScreen(), _pc),
+        (const MobileHomeScreen(), _phone),
+      ]) {
+        final container = await _pump(tester, home as Widget, size: size);
+        if (size == _phone) {
+          await tester.tap(find.byTooltip('Search'));
+          await tester.pump();
+        }
+        await _search(tester, 'titans');
+        container.read(channelSearchQueryProvider.notifier).clear();
+        await tester.pump();
+        expect(find.text('titans'), findsNothing);
+        expect(find.byType(TodayView), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
     testWidgets('replaces the list until another one is picked',
         (tester) async {
       await _pump(tester, const HomeScreen());
@@ -525,6 +625,64 @@ void main() {
   });
 
   group('keyboard', () {
+    testWidgets('Tab goes through one part of the page after the other',
+        (tester) async {
+      final container = await _pump(tester, const HomeScreen());
+      container.read(currentChannelProvider.notifier).select(_espn);
+      await tester.pump();
+
+      String part() {
+        final focused = FocusManager.instance.primaryFocus!.context!;
+        for (final (name, isPart) in <(String, bool Function(Widget))>[
+          ('sidebar', (w) => w is CategorySidebar),
+          ('content', (w) => w is TodayView),
+          ('player', (w) => w is PlayerScreen),
+          ('header', (w) => w is TextField || w is IconButton),
+        ]) {
+          var found = isPart(focused.widget);
+          focused.visitAncestorElements((element) {
+            found = found || isPart(element.widget);
+            return !found;
+          });
+          if (found) return name;
+        }
+        return 'nothing to see';
+      }
+
+      final parts = <String>[];
+      final rows = <double>[];
+      while (parts.length < 6) {
+        await _press(tester, LogicalKeyboardKey.tab);
+        if (parts.isEmpty || parts.last != part()) parts.add(part());
+        if (part() == 'content') {
+          rows.add(FocusManager.instance.primaryFocus!.rect.top);
+        }
+      }
+      expect(parts,
+          ['sidebar', 'header', 'content', 'player', 'sidebar', 'header']);
+      expect(rows, [...rows]..sort(), reason: 'row by row');
+    });
+
+    testWidgets('the search field shows that it has the focus',
+        (tester) async {
+      for (final (home, size) in [
+        (const HomeScreen(), _pc),
+        (const MobileHomeScreen(), _phone),
+      ]) {
+        await _pump(tester, home as Widget, size: size);
+        if (size == _phone) await tester.tap(find.byTooltip('Search'));
+        await tester.pump();
+        final border = tester
+            .widget<InputDecorator>(find.byType(InputDecorator))
+            .decoration
+            .focusedBorder!
+            .borderSide;
+        expect(border.width, 2);
+        expect(border.color, AppTheme.darkTheme.colorScheme.onSurface);
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
     testWidgets('shortcuts work after search and click', (tester) async {
       final container = await _pump(tester, const HomeScreen());
       await _search(tester, 'arts');
@@ -678,7 +836,7 @@ void main() {
       final container = await _pump(
         tester,
         const HomeScreen(),
-        overrides: [castControllerProvider.overrideWith(_Casting.new)],
+        overrides: [_cast(initial: _casting)],
       );
       container.read(currentChannelProvider.notifier).select(_movies);
       await tester.pump();
@@ -766,6 +924,33 @@ void main() {
       });
     });
 
+    testWidgets('leaves fullscreen when there is no picture any more',
+        (tester) async {
+      final container =
+          await _pump(tester, const HomeScreen(), overrides: [_cast()]);
+      container.read(currentChannelProvider.notifier).select(_espn);
+      await tester.pump();
+      await _press(tester, LogicalKeyboardKey.keyF);
+      expect(find.byType(FullscreenPlayerScreen), findsOneWidget);
+      (container.read(castControllerProvider.notifier) as _Cast).start();
+      await tester.pump();
+      await tester.pump();
+      expect(_isFullscreen(container), isFalse);
+      expect(find.byType(PlayerScreen), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+
+      final other = await _pump(tester, const HomeScreen());
+      other.read(currentChannelProvider.notifier).select(_espn);
+      await tester.pump();
+      await _press(tester, LogicalKeyboardKey.keyF);
+      other.read(currentChannelProvider.notifier).select(null);
+      await tester.pump();
+      other.read(currentChannelProvider.notifier).select(_movies);
+      await tester.pump();
+      expect(_isFullscreen(other), isFalse);
+      expect(find.byType(PlayerScreen), findsOneWidget);
+    });
+
     testWidgets('can be resized within limits', (tester) async {
       final container = await _pump(tester, const HomeScreen());
       container.read(currentChannelProvider.notifier).select(_espn);
@@ -832,14 +1017,26 @@ void main() {
   });
 
   group('channel list', () {
-    testWidgets('puts idle slots last, dimmed', (tester) async {
-      final container = await _pump(tester, const HomeScreen());
+    /// Fails if [text] is fainter than its own color.
+    Color colorOf(WidgetTester tester, Finder text) {
+      expect(find.ancestor(of: text, matching: find.byType(Opacity)),
+          findsNothing);
+      return tester.renderObject<RenderParagraph>(text).text.style!.color!;
+    }
+
+    testWidgets('puts idle slots last, with a pale logo', (tester) async {
+      // The guide would not know it if it were one.
+      final numbered =
+          listedChannel(6, 'Gridiron 01', group: 'NFL', epgId: 'gridiron');
+      final channels = [..._channels, numbered];
+      final container =
+          await _pump(tester, const HomeScreen(), channels: channels);
       container.read(selectedGroupProvider.notifier).select('NFL');
       await tester.pump();
       final tiles = tester.widgetList<ChannelTile>(find.byType(ChannelTile));
       expect(
         [for (final tile in tiles) tile.channel.id],
-        [_redZone.id, 100, 101, 110, _idleSlot.id],
+        [_redZone.id, numbered.id, 100, 101, 110, _idleSlot.id],
       );
 
       double opacityOf(Channel channel) => tester
@@ -850,15 +1047,63 @@ void main() {
           ))
           .opacity;
       expect(opacityOf(_redZone), 1);
+      expect(opacityOf(numbered), 1);
       expect(opacityOf(_idleSlot), lessThan(1));
+      expect(
+          colorOf(tester, find.text(_idleSlot.name)), FlowColors.dark.muted);
+      expect(colorOf(tester, find.text(_redZone.name)),
+          isNot(FlowColors.dark.muted));
 
       // Everything together stays as the playlist has it.
       container.read(selectedGroupProvider.notifier).select(null);
       await tester.pump();
       expect(
-        container.read(arrangedChannelsProvider).map((c) => c.id).take(5),
-        _channels.map((c) => c.id),
+        container.read(arrangedChannelsProvider).map((c) => c.id).take(6),
+        channels.map((c) => c.id),
       );
+    });
+
+    testWidgets('idle slots can be read on a phone, too', (tester) async {
+      await _pump(tester, const MobileHomeScreen(), size: _phone);
+      await tester.tap(find.text('Channels'));
+      await tester.pump();
+      final name = find.text(_idleSlot.name);
+      expect(colorOf(tester, name), FlowColors.dark.muted);
+      final group = find.descendant(
+        of: find.ancestor(of: name, matching: find.byType(Pressable)),
+        matching: find.text('NFL'),
+      );
+      expect(colorOf(tester, group), FlowColors.dark.muted);
+    });
+
+    testWidgets('a double click only counts once', (tester) async {
+      final container = await _pump(
+        tester,
+        const HomeScreen(),
+        channels: [
+          for (var i = 0; i < 40; i++) listedChannel(i + 1000, 'Channel $i'),
+        ],
+        events: [],
+      );
+      container.read(selectedGroupProvider.notifier).select(null);
+      await tester.pump();
+      ChannelTile tileAt(Offset place) => tester
+          .widgetList<ChannelTile>(find.byType(ChannelTile))
+          .firstWhere((tile) =>
+              tester.getRect(find.byWidget(tile)).contains(place));
+
+      final place = tester.getCenter(find.text('Channel 7'));
+      await tester.tapAt(place);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(tileAt(place).channel.id, isNot(1007),
+          reason: 'the player has moved it');
+      await tester.tapAt(place);
+      await tester.pump(const Duration(seconds: 1));
+      expect(_watched(container), [1007]);
+
+      await tester.tapAt(place);
+      await tester.pump();
+      expect(_watched(container), [1007, tileAt(place).channel.id]);
     });
 
     testWidgets('shows games by their teams and TV channels by their name',
@@ -873,6 +1118,16 @@ void main() {
             start: testNow.subtract(const Duration(hours: 1)),
             end: testNow.add(const Duration(hours: 1)),
           ),
+          testProgram(
+            'zone',
+            'Red Zone',
+            start: testNow.subtract(const Duration(hours: 1)),
+            end: testNow.add(const Duration(hours: 1)),
+          ),
+        ],
+        channels: [
+          ..._channels,
+          listedChannel(7, 'Red Zone', group: 'Other', epgId: 'zone'),
         ],
       );
       container.read(selectedGroupProvider.notifier).select(null);
@@ -899,7 +1154,10 @@ void main() {
       expect(inTile(_espn.id, 'US: ESPN'), findsOneWidget);
       expect(inTile(_espn.id, _raiders.title), findsOneWidget);
       expect(inTile(_movies.id, 'Classic Movies'), findsOneWidget);
-      expect(inTile(_movies.id, 'Casablanca'), findsOneWidget);
+      expect(inTile(_movies.id, 'Casablanca, until 9:00 PM'), findsOneWidget);
+      // Not its own name again.
+      expect(inTile(7, 'Red Zone'), findsOneWidget);
+      expect(inTile(7, 'Until 9:00 PM'), findsOneWidget);
     });
 
     testWidgets('has a star that can be seen and is not on the logo',
@@ -945,6 +1203,179 @@ void main() {
         expect(contrast, greaterThan(1.2));
       }
     });
+  });
+
+  group('back on a tablet', () {
+    Future<ProviderContainer> pumpTablet(
+      WidgetTester tester,
+      VoidCallback onExit, {
+      Size size = _tablet,
+    }) =>
+        _pump(
+          tester,
+          TouchHome(onExit: onExit),
+          size: size,
+          platform: TargetPlatform.android,
+        );
+
+    testWidgets('closes one thing after the other', (tester) async {
+      var exits = 0;
+      final container = await pumpTablet(tester, () => exits++);
+      container.read(currentChannelProvider.notifier).select(_espn);
+      await _search(tester, 'titans');
+      await container
+          .read(playerControllerProvider.notifier)
+          .setFullscreen(true);
+      container.read(channelPanelOpenProvider.notifier).toggle();
+      await tester.pump();
+
+      await _goBack(tester);
+      expect(container.read(channelPanelOpenProvider), isFalse);
+      expect(_isFullscreen(container), isTrue);
+
+      await _goBack(tester);
+      expect(_isFullscreen(container), isFalse);
+      expect(find.byType(SearchResults), findsOneWidget);
+
+      // Next to the player, and nothing is lost with it.
+      await _goBack(tester);
+      expect(find.byType(SearchResults), findsNothing);
+      expect(find.text('titans'), findsNothing);
+      expect(find.byType(PlayerScreen), findsOneWidget);
+
+      await _goBack(tester);
+      expect(container.read(currentChannelProvider), isNull);
+      expect(find.byType(PlayerScreen), findsNothing);
+      expect(exits, 0);
+
+      await _goBack(tester);
+      expect(exits, 1);
+      await tester.pump(const Duration(seconds: 5));
+    });
+
+    testWidgets('closes a search that was typed just now', (tester) async {
+      var exits = 0;
+      await pumpTablet(tester, () => exits++);
+      await tester.enterText(_searchField, 'titans');
+      await tester.pump(const Duration(milliseconds: 100));
+      await _goBack(tester);
+      expect(exits, 0);
+      expect(find.text('titans'), findsNothing);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(TodayView), findsOneWidget);
+    });
+
+    testWidgets('gives the header its title back', (tester) async {
+      final container =
+          await pumpTablet(tester, () {}, size: _uprightTablet);
+      container.read(currentChannelProvider.notifier).select(_espn);
+      await tester.pump();
+      await tester.tap(_searchField);
+      await tester.pump();
+      expect(find.text('Sat, Dec 26'), findsNothing);
+      await _goBack(tester);
+      expect(find.text('Sat, Dec 26'), findsOneWidget);
+      expect(find.byType(PlayerScreen), findsOneWidget);
+    });
+  });
+
+  testWidgets('a double click does not press the player that opens there',
+      (tester) async {
+    final container = await _pump(
+      tester,
+      const HomeScreen(),
+      channels: const [],
+      events: [
+        for (var i = 0; i < 15; i++)
+          testEvent('Visitors $i', 'Hosts $i', feeds: 3, firstChannel: 1000 + 10 * i),
+      ],
+    );
+    // In the right column, where the buttons and lists of the player will be.
+    for (final event in [2, 5, 8]) {
+      final place = tester.getCenter(find.text('Visitors $event'));
+      final opened = 1000 + 10 * event;
+      await tester.tapAt(place);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byType(PlayerScreen), findsOneWidget);
+      expect(tester.getRect(find.byType(PlayerScreen)).contains(place), isTrue);
+      await tester.tapAt(place);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(_watched(container).last, opened);
+      expect(_isFullscreen(container), isFalse);
+
+      container.read(currentChannelProvider.notifier).select(null);
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(_watched(container), [1020, 1050, 1080]);
+  });
+
+  testWidgets('games that are over are listed last, without loud colors',
+      (tester) async {
+    final over = listedChannel(
+        7, 'NFL 02: Bears vs Packers (12.25 1:00PM ET)', group: 'NFL');
+    final container = await _pump(
+      tester,
+      const HomeScreen(),
+      channels: [over, _redZone],
+      events: const [],
+      finished: {over.id},
+    );
+    container.read(selectedGroupProvider.notifier).select('NFL');
+    await tester.pump();
+    final tiles = tester.widgetList<ChannelTile>(find.byType(ChannelTile));
+    expect([for (final tile in tiles) tile.channel.id], [_redZone.id, over.id]);
+    expect(
+      find.descendant(
+        of: find.byWidget(tiles.last),
+        matching: find.byIcon(Icons.sports_football),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('N0'), findsNothing);
+  });
+
+  testWidgets('screen readers get the titles one by one', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final container = await _pump(
+      tester,
+      const HomeScreen(),
+      platform: TargetPlatform.android,
+      overrides: [_cast()],
+    );
+    container.read(currentChannelProvider.notifier).select(_espn);
+    await tester.pump();
+    expect(find.bySemanticsLabel('My playlist'), findsOneWidget);
+    expect(
+      tester.getSemantics(find.text('Today').last),
+      isSemantics(label: 'Today', isHeader: true, isButton: false),
+    );
+    expect(
+      tester.getSemantics(find.descendant(
+        of: find.byType(PlayerScreen),
+        matching: find.text('Raiders at Titans'),
+      )).rect.height,
+      lessThan(100),
+    );
+
+    final buttons = <SemanticsData>[];
+    bool visit(SemanticsNode node) {
+      final data = node.getSemanticsData();
+      if (data.flagsCollection.isButton) buttons.add(data);
+      node.visitChildren(visit);
+      return true;
+    }
+
+    visit(tester.getSemantics(find.byType(HomeScreen)));
+    expect(buttons.where((button) => button.tooltip == 'Cast to device'),
+        hasLength(1));
+    expect(
+      [
+        for (final button in buttons)
+          if (!button.hasAction(SemanticsAction.tap)) button.label,
+      ],
+      isEmpty,
+    );
+    semantics.dispose();
   });
 
   testWidgets('without a playlist there is a button to add one',
@@ -1065,66 +1496,72 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     });
 
+    testWidgets('has a way out of Today without games', (tester) async {
+      final container = await _pump(
+        tester,
+        const MobileHomeScreen(),
+        size: _phone,
+        platform: TargetPlatform.android,
+        events: [],
+      );
+      container.read(selectedGroupProvider.notifier).select('Arts');
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, 'All Channels'));
+      await tester.pump();
+      expect(inAppBar('Channels'), findsOneWidget);
+      expect(find.text('Classic Movies'), findsOneWidget);
+    });
+
     testWidgets('going back closes the search before the app', (tester) async {
       var exits = 0;
-      final container = await pumpPhone(
-        tester,
-        // As the app does it.
-        home: PopScope(
-          canPop: false,
-          onPopInvokedWithResult: (_, _) => exits++,
-          child: const MobileHomeScreen(),
-        ),
-      );
+      final container =
+          await pumpPhone(tester, home: TouchHome(onExit: () => exits++));
       await tester.tap(find.byTooltip('Search'));
       await tester.pump();
       expect(tester.testTextInput.hasAnyClients, isTrue);
       expect(find.byType(TodayView), findsOneWidget,
           reason: 'nothing to search for yet');
+      await _goBack(tester);
+      expect(_searchField, findsNothing);
+
+      await tester.tap(find.byTooltip('Search'));
+      await tester.pump();
       await _search(tester, 'titans');
       expect(tester.widget<SearchResults>(find.byType(SearchResults)).compact,
           isTrue);
-
-      await tester.binding.handlePopRoute();
-      await tester.pump();
+      await _goBack(tester);
       expect(exits, 0);
       expect(find.byType(SearchResults), findsNothing);
       expect(find.byType(TodayView), findsOneWidget);
       expect(inAppBar('Today'), findsOneWidget);
       expect(container.read(channelSearchQueryProvider), isEmpty);
 
-      await tester.binding.handlePopRoute();
+      await _goBack(tester);
       expect(exits, 1);
     });
 
     testWidgets('comes back to the results after a channel', (tester) async {
-      var closedPlayer = 0;
-      final container = await pumpPhone(
-        tester,
-        home: PopScope(
-          canPop: false,
-          onPopInvokedWithResult: (_, _) => closedPlayer++,
-          child: const MobileHomeScreen(),
-        ),
-      );
+      var exits = 0;
+      final container =
+          await pumpPhone(tester, home: TouchHome(onExit: () => exits++));
       await tester.tap(find.byTooltip('Search'));
       await tester.pump();
       await _search(tester, 'arts');
       await tester.tap(find.text('Arts').first);
       await tester.pump();
-      container.read(currentChannelProvider.notifier).select(_arts);
-      await tester.pump();
+      expect(container.read(currentChannelProvider), _arts);
       expect(find.byType(SearchResults), findsNothing);
 
-      // The player is closed first.
-      await tester.binding.handlePopRoute();
-      expect(closedPlayer, 1);
-      container.read(currentChannelProvider.notifier).select(null);
-      await tester.pump();
+      // The player is in front of them.
+      await _goBack(tester);
+      expect(container.read(currentChannelProvider), isNull);
       expect(find.byType(SearchResults), findsOneWidget);
       expect(find.text('arts'), findsOneWidget);
       expect(tester.testTextInput.hasAnyClients, isFalse,
           reason: 'the keyboard would cover the results');
+      await _goBack(tester);
+      expect(find.byType(SearchResults), findsNothing);
+      expect(exits, 0);
       await tester.pump(const Duration(seconds: 5));
     });
 

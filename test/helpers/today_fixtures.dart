@@ -99,9 +99,11 @@ List<Override> todayOverrides({
   List<SportEvent> events = const [],
   List<Channel> channels = const [],
   List<EpgProgram> programs = const [],
+  Set<int> finished = const {},
   DateTime? now,
 }) =>
     [
+      finishedChannelIdsProvider.overrideWithValue(finished),
       nowProvider.overrideWith(() => _FixedNow(now ?? testNow)),
       channelsProvider.overrideWith((ref) => Stream.value([
             ...channels,

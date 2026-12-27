@@ -12,7 +12,6 @@
   "addPlaylist": "Add Playlist",
   "editPlaylist": "Edit Playlist",
   "searchChannels": "Search channels...",
-  "searchChannelsCtrlF": "Search channels... (Ctrl+F)",
   "enterChannelName": "Enter channel name...",
   "noChannels": "No channels found",
   "noFavorites": "No favorites yet",
@@ -122,7 +121,6 @@
   "playbackError": "Playback Error",
 
   "multiView": "Multi-View",
-  "multiViewChannels": "Multi-View (4 channels)",
   "keyboardShortcuts": "Keyboard shortcuts",
   "multiViewControls": "Multi-View Controls",
   "slot": "Slot {number}",
@@ -269,7 +267,6 @@
     }
   },
 
-  "recentlyWatched": "Recently Watched",
   "addToFavorites": "Add to Favorites",
   "removeFromFavorites": "Remove from Favorites",
   "castToDeviceAction": "Cast to Device",
@@ -340,7 +337,6 @@
   "closeChannelList": "Close the channel list",
   "recent": "Recent",
   "noRecent": "Nothing watched yet",
-  "moreActions": "More",
   "channelCount": "{count, plural, =1{1 channel} other{{count} channels}}",
   "@channelCount": {"placeholders": {"count": {"type": "int"}}},
   "play": "Play",

@@ -53,6 +53,8 @@ class PlayerScreen extends ConsumerWidget {
       color: colors.bar,
       child: Shortcuts(
         shortcuts: spacePresses,
+        // Its node would swallow all loose texts, the title among them.
+        includeSemantics: false,
         child: FocusTraversalGroup(
           child: Column(
             children: [
@@ -99,7 +101,7 @@ class _Header extends ConsumerWidget {
         child: Row(
           children: [
             const Expanded(child: PlayerTitle()),
-            const FavoriteButton(),
+            const PlayerFavoriteButton(),
             // Only there where casting is supported, i.e. on Android.
             const CastButton(),
             IconButton(

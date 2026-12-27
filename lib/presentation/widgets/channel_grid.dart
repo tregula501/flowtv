@@ -2,14 +2,12 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 
 import '../../core/themes/flow_colors.dart';
 import '../../core/themes/motion.dart';
 import '../../data/datasources/local/drift/app_database.dart'
     show Channel, EpgProgram;
 import '../../domain/entities/sport_event.dart';
-import '../../domain/services/event_names.dart';
 import '../../l10n/app_localizations.dart';
 import '../providers/channel_provider.dart';
 import '../providers/today_provider.dart';
@@ -18,12 +16,15 @@ import 'channel_letter_avatar.dart';
 import 'common/app_error_view.dart';
 import 'common/entrance.dart';
 import 'common/skeleton.dart';
+import 'today/event_card.dart' show pageClicksProvider;
 import 'today/event_labels.dart';
 import 'today/event_tile.dart';
+import 'today/your_channels.dart' show programDetail;
 
-/// [channels] with the slots that wait for an event behind all others.
-List<Channel> idleLast(List<Channel> channels) {
-  final byIdle = channels.groupListsBy((channel) => isIdleSlot(channel.name));
+/// [channels] with the [idle] ones, see [idleChannelIdsProvider], behind all
+/// others.
+List<Channel> idleLast(List<Channel> channels, Set<int> idle) {
+  final byIdle = channels.groupListsBy((channel) => idle.contains(channel.id));
   return [...?byIdle[false], ...?byIdle[true]];
 }
 
@@ -34,7 +35,7 @@ final arrangedChannelsProvider = Provider<List<Channel>>((ref) {
   final group = ref.watch(selectedGroupProvider);
   return group == null || group == todayFilterKey
       ? channels
-      : idleLast(channels);
+      : idleLast(channels, ref.watch(idleChannelIdsProvider));
 });
 
 /// What the channels of a list show right now.
@@ -44,6 +45,7 @@ class OnAir {
     required this.now,
     this.events = const {},
     this.programs = const {},
+    this.idle = const {},
   });
 
   final DateTime now;
@@ -54,9 +56,14 @@ class OnAir {
   /// By guide id, see [programsOnNowProvider].
   final Map<String, EpgProgram> programs;
 
+  /// By channel id, see [idleChannelIdsProvider].
+  final Set<int> idle;
+
   SportEvent? eventOf(Channel channel) => eventOn(channel, events, now);
 
   EpgProgram? programOf(Channel channel) => programs[channel.epgId];
+
+  bool isIdle(Channel channel) => idle.contains(channel.id);
 }
 
 /// For lists of channels to watch and hand to their tiles, so that not every
@@ -66,6 +73,7 @@ final onAirProvider = Provider<OnAir>((ref) => OnAir(
           DateTime(now.year, now.month, now.day, now.hour, now.minute))),
       events: ref.watch(eventsByChannelProvider),
       programs: ref.watch(programsOnNowProvider),
+      idle: ref.watch(idleChannelIdsProvider),
     ));
 
 /// What [channel] is called among the feeds of [event] if it is only used for
@@ -75,15 +83,6 @@ String? eventSlotLabel(Channel channel, SportEvent? event) {
   final feed =
       event?.feeds.firstWhereOrNull((feed) => feed.channel.id == channel.id);
   return feed == null || feed.isNetwork ? null : feed.label;
-}
-
-/// "Started 4:05 PM", "8:20 PM", or "Sun 1:00 PM" if that is another day.
-String startLabel(BuildContext context, SportEvent event, DateTime now) {
-  final l10n = AppLocalizations.of(context)!;
-  final time = timeLabel(context, event.start);
-  if (!event.start.isAfter(now)) return l10n.startedAt(time);
-  if (DateUtils.isSameDay(event.start, now)) return time;
-  return '${DateFormat.E(l10n.localeName).format(event.start)} $time';
 }
 
 /// The channels of the selected list as tiles.
@@ -109,6 +108,12 @@ class ChannelGrid extends ConsumerWidget {
     final currentId =
         ref.watch(currentChannelProvider.select((channel) => channel?.id));
 
+    // The grid moves when the player opens. The second click of a double click
+    // would hit another channel, or its star.
+    void press(VoidCallback action) {
+      if (ref.read(pageClicksProvider).accepts()) action();
+    }
+
     return GridView.builder(
       // Each list has a position of its own.
       key: PageStorageKey('channels $group'),
@@ -121,9 +126,10 @@ class ChannelGrid extends ConsumerWidget {
           channel: channel,
           isPlaying: channel.id == currentId,
           onAir: onAir,
-          onTap: () => ref.read(watchControllerProvider).watch(channel),
-          onFavoriteToggle: () =>
-              ref.read(channelManagerProvider).toggleFavorite(channel.id),
+          onTap: () => press(
+              () => ref.read(watchControllerProvider).watch(channel)),
+          onFavoriteToggle: () => press(() =>
+              ref.read(channelManagerProvider).toggleFavorite(channel.id)),
         );
         return index < _animatedTiles
             ? tile.animatedEntrance(context, index: index)
@@ -218,7 +224,6 @@ class ChannelTile extends StatelessWidget {
     final colors = FlowColors.of(context);
     final event = onAir?.eventOf(channel);
     final slot = eventSlotLabel(channel, event);
-    final isIdle = event == null && isIdleSlot(channel.name);
 
     return Stack(
       fit: StackFit.expand,
@@ -231,16 +236,13 @@ class ChannelTile extends StatelessWidget {
             color: isPlaying ? colors.accent : colors.cardBorder,
           ),
           borderRadius: BorderRadius.circular(12),
-          child: Opacity(
-            opacity: isIdle ? 0.6 : 1,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: slot == null
-                    ? _channel(context, event)
-                    : _event(context, event!, slot),
-              ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: slot == null
+                  ? _channel(context, event)
+                  : _event(context, event!, slot),
             ),
           ),
         ),
@@ -260,14 +262,24 @@ class ChannelTile extends StatelessWidget {
 
   /// A TV channel, with what is on under its name.
   List<Widget> _channel(BuildContext context, SportEvent? event) {
+    final isIdle = onAir?.isIdle(channel) ?? false;
+    final program = onAir?.programOf(channel);
     final detail = [
       if (isPlaying) AppLocalizations.of(context)!.eventPlaying,
       if (channel.channelNumber != null) '#${channel.channelNumber}',
-      ?event?.title ?? onAir?.programOf(channel)?.title,
+      if (event != null)
+        event.title
+      else if (program != null)
+        programDetail(context, channel, program),
     ].join(' • ');
 
     return [
-      Expanded(child: _Logo(channel: channel)),
+      Expanded(
+        child: Opacity(
+          opacity: isIdle ? 0.6 : 1,
+          child: _Logo(channel: channel),
+        ),
+      ),
       _bottom([
         Row(
           children: [
@@ -277,7 +289,9 @@ class ChannelTile extends StatelessWidget {
                 maxLines: detail.isEmpty ? 2 : 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurface,
+                  color: isIdle
+                      ? _small(context).color
+                      : Theme.of(context).colorScheme.onSurface,
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
                   height: _lineHeight,
@@ -343,7 +357,7 @@ class ChannelTile extends StatelessWidget {
       ),
       _bottom([
         Text(
-          startLabel(context, event, now),
+          startLabel(context, event.start, now),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: event.start.isAfter(now)
@@ -387,7 +401,7 @@ class ChannelTile extends StatelessWidget {
       );
 }
 
-/// The logo on a dark plate, as many are white, or the initials.
+/// The logo on a dark plate, as many are white, or a placeholder.
 class _Logo extends StatelessWidget {
   const _Logo({required this.channel});
 
@@ -395,15 +409,11 @@ class _Logo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final initials = ChannelLetterAvatar(
-      name: channel.name,
-      borderRadius: BorderRadius.circular(8),
-      fontSize: 20,
-    );
+    final placeholder = ChannelPlaceholder(channel: channel, fontSize: 20);
     final url = channel.logoUrl ?? '';
     return ExcludeSemantics(
       child: url.isEmpty
-          ? initials
+          ? placeholder
           : CachedNetworkImage(
               imageUrl: url,
               fadeInDuration: context.reduceMotion
@@ -418,7 +428,7 @@ class _Logo extends StatelessWidget {
                 child: Image(image: image, fit: BoxFit.contain),
               ),
               placeholder: (_, _) => const ShimmerLogoPlaceholder(),
-              errorWidget: (_, _, _) => initials,
+              errorWidget: (_, _, _) => placeholder,
             ),
     );
   }

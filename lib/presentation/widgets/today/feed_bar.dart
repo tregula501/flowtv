@@ -16,9 +16,11 @@ import '../video_player_controls.dart' show MenuChoice, PlayerButtonTheme;
 /// Watch [event], or stay on it with the feed the user has picked.
 void openEvent(WidgetRef ref, SportEvent event) {
   if (ref.read(currentEventProvider)?.id == event.id) return;
+  final currentId = ref.read(currentChannelProvider)?.id;
+  final isWaiting = event.start.isAfter(ref.read(nowProvider));
+  if (isWaiting && event.feedIndexOf(currentId) != -1) return;
   // A TV channel can be a feed of two events. If it is on already, it shows the
   // other one.
-  final currentId = ref.read(currentChannelProvider)?.id;
   final feed =
       event.feeds.firstWhereOrNull((feed) => feed.channel.id != currentId);
   if (feed != null) ref.read(watchControllerProvider).watch(feed.channel);
