@@ -79,6 +79,15 @@ class GuideEntry {
         : plain;
   }
 
+  /// What it is about, or null if the guide does not say.
+  String? get description {
+    final plain = program.description
+        ?.replaceAll(_topic, '')
+        .replaceAll(_tagInText, '')
+        .trim();
+    return plain == null || plain.isEmpty ? null : plain;
+  }
+
   String get _plainTitle {
     final written = program.title.replaceAll(_spaces, ' ').trim();
     final plain = written
@@ -99,8 +108,14 @@ class GuideEntry {
       r'(?:\s*(?:\[(?:LIVE|NEW)\]|\((?:LIVE|NEW)\)|ᴸᶦᵛᵉ|ᴺᵉʷ))+$',
       caseSensitive: false);
 
-  /// "⚽ [EPL] Premier League"
-  static final _topic = RegExp(r'\p{So}\uFE0F?\s*\[[^\]]*\]\s*', unicode: true);
+  // Less than in a title: a sentence can begin with "Live:", or have a "[new]"
+  // in it.
+  static final _tagInText = RegExp(r'\[(?:LIVE|NEW)\]:? *');
+
+  /// "⚽ [EPL] Premier League", but not "★★★ [2019]" or "20° [68°F]".
+  static final _topic = RegExp(
+      r'(?<!\S)[\p{Emoji_Presentation}\u{1F300}-\u{1FAFF}]\uFE0F?\s*\[[^\]]*\]\s*',
+      unicode: true);
 
   bool isOnAt(DateTime time) => !time.isBefore(start) && time.isBefore(end);
 

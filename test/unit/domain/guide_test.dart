@@ -112,12 +112,43 @@ void main() {
         'New York Stories',
         'Pregame Live',
         'Movie [2024]',
+        'Movie ★★★ [2024]',
         '9-1-1',
         '05',
         '[NEW]',
         'Live:',
       ]) {
         expect(entry(title).title, title);
+      }
+    });
+
+    test('has a description without the marks of the guide', () {
+      String? description(String? written) => GuideEntry(
+            program: testProgram('a', 'A game',
+                start: testNow, end: end, description: written),
+          ).description;
+
+      for (final (written, plain) in const [
+        ('The Raiders visit the 🏈 [NFL] Titans.', 'The Raiders visit the Titans.'),
+        ('⚽ [EPL] Arsenal at home.', 'Arsenal at home.'),
+        ('🏎️ [F1] The last race.', 'The last race.'),
+        ('[LIVE]: Two teams meet. [NEW]', 'Two teams meet.'),
+        ('First part. [NEW]\n[LIVE] Second part.', 'First part. \nSecond part.'),
+        (' \n', null),
+        ('[NEW]', null),
+        (null, null),
+      ]) {
+        expect(description(written), plain, reason: written);
+      }
+      for (final text in const [
+        'Live: how a concert is made.',
+        'He calls it "a [new] beginning".',
+        'A film from the coast [2024]. ★★★ [PG]',
+        'It is 20° [68°F] outside.',
+        'What a night! 🎉',
+        'First part.\n\nSecond part.',
+      ]) {
+        expect(description(text), text);
       }
     });
 

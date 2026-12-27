@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show Tristate;
 
 import 'package:flowtv/core/themes/app_theme.dart';
 import 'package:flowtv/core/themes/flow_colors.dart';
@@ -26,6 +27,7 @@ import 'package:flowtv/presentation/widgets/today/league_filter.dart';
 import 'package:flowtv/presentation/widgets/today/your_channels.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -98,15 +100,18 @@ Playlist _playlist({String? epgUrl = 'http://example.com/guide.xml'}) =>
       sortOrder: 0,
     );
 
+/// With [channels], the stations are not given but found by the real providers.
 Future<ProviderContainer> _pump(
   WidgetTester tester,
   Widget view, {
   AsyncValue<List<GuideStation>>? stations,
+  Stream<List<Channel>>? channels,
   List<EpgProgram>? programs,
   FakeEpgRepository? repository,
   List<SportEvent> events = const [],
   Playlist? playlist,
   DateTime? now,
+  Duration length = const Duration(days: 3),
   Size size = _phone,
   double textScale = 1,
   ThemeData? theme,
@@ -126,19 +131,27 @@ Future<ProviderContainer> _pump(
     retry: (_, _) => null,
     overrides: [
       nowProvider.overrideWith(() => _Clock(now ?? testNow)),
-      channelsProvider.overrideWith(
-          (ref) => Stream.value(channelsOf(listed.value ?? const []))),
+      channelsProvider.overrideWith((ref) =>
+          channels ?? Stream.value(channelsOf(listed.value ?? const []))),
       sportEventsProvider.overrideWithValue(AsyncData(events)),
       finishedChannelIdsProvider.overrideWithValue(const {}),
       activePlaylistProvider.overrideWithValue(playlist ?? _playlist()),
       watchControllerProvider.overrideWith(_FakeWatchController.new),
       epgManagerProvider.overrideWith(_FakeEpgManager.new),
-      ...guideOverrides(
-        stations: listed,
-        programs: programs ?? _programs,
-        repository: repository,
-        from: now,
-      ),
+      if (channels == null)
+        ...guideOverrides(
+          stations: listed,
+          programs: programs ?? _programs,
+          repository: repository,
+          from: now,
+          length: length,
+        )
+      else ...[
+        playlistsProvider.overrideWith((ref) => Stream.value([_playlist()])),
+        guideChangesProvider.overrideWith(FakeGuideChanges.new),
+        epgRepositoryProvider
+            .overrideWithValue(FakeEpgRepository(programs ?? _programs)),
+      ],
       ...overrides,
     ],
   );
@@ -245,6 +258,13 @@ Future<void> _settle(WidgetTester tester) async {
 
 bool _isSelected(WidgetTester tester, String label) =>
     tester.widget<FilterButton>(_time(label)).isSelected;
+
+bool _isEnabled(WidgetTester tester, String tooltip) =>
+    tester
+        .widget<IconButton>(find.ancestor(
+            of: find.byTooltip(tooltip), matching: find.byType(IconButton)))
+        .onPressed !=
+    null;
 
 final _details = find.text('Watch ESPN');
 
@@ -383,10 +403,55 @@ void main() {
       expect(_isSelected(tester, 'Now'), isTrue);
     });
 
+    testGuide('offers no evening without a program', (tester) async {
+      for (final (length, evenings) in const [
+        (Duration(hours: 2, minutes: 30), <String>[]),
+        (Duration(hours: 2, minutes: 31), ['Tonight 8:00 PM']),
+        (Duration(hours: 27), ['Tonight 8:00 PM', 'Sun 8:00 PM']),
+      ]) {
+        // The guide begins half an hour before.
+        await _pump(tester, const GuideView(compact: true),
+            now: _at(18), length: length);
+        final buttons =
+            tester.widgetList<FilterButton>(find.byType(FilterButton));
+        expect([for (final button in buttons) button.label],
+            ['Now', ...evenings]);
+      }
+    });
+
     testGuide('leaves out this evening when it has begun', (tester) async {
       await _pump(tester, const GuideView(compact: true), now: _at(19, 40));
       expect(_time('Tonight 8:00 PM'), findsNothing);
       expect(_time('Sun 8:00 PM'), findsOneWidget);
+    });
+
+    testGuide('says which time is shown until it has come', (tester) async {
+      for (final view in [const GuideView(compact: true), const GuideView()]) {
+        final container =
+            await _pump(tester, view, size: const Size(844, 390), now: _at(18));
+        await _goTo(tester, 'Tonight 8:00 PM');
+        await _settle(tester);
+        // From 7:30 on it is not offered any more.
+        await _moveClock(tester, container, _at(19, 40));
+        expect(
+          [
+            for (final button in tester.widgetList<FilterButton>(
+                find.descendant(
+                    of: find.byType(GuideToolbar),
+                    matching: find.byType(FilterButton))))
+              (button.label, button.isSelected),
+          ],
+          [
+            ('Now', false),
+            ('Tonight 8:00 PM', true),
+            ('Sun 8:00 PM', false),
+            ('Mon 8:00 PM', false),
+          ],
+        );
+        await _goTo(tester, 'Now');
+        await _settle(tester);
+        expect(_time('Tonight 8:00 PM'), findsNothing);
+      }
     });
 
     testGuide('returns to now when the chosen time has come',
@@ -481,20 +546,96 @@ void main() {
       }
     });
 
+    testGuide('shows a time as chosen only while the table is there',
+        (tester) async {
+      Future<ProviderContainer> show({required bool hasTable}) => _pump(
+            tester,
+            GuideToolbar(hasTable: hasTable),
+            size: _pc,
+            now: _at(18),
+          );
+      final table = Object();
+      void moveTable(ProviderContainer container, {required bool isAway}) =>
+          container.read(guideStandProvider.notifier).report(table, (
+            isAtChosenTime: !isAway,
+            canGoEarlier: true,
+            canGoLater: true,
+          ));
+
+      final container = await show(hasTable: true);
+      for (final label in ['Now', 'Sun 8:00 PM']) {
+        moveTable(container, isAway: false);
+        await _goTo(tester, label);
+        expect(_isSelected(tester, label), isTrue);
+        moveTable(container, isAway: true);
+        await tester.pump();
+        expect(_isSelected(tester, label), isFalse, reason: label);
+      }
+
+      // A list cannot be moved away.
+      moveTable(await show(hasTable: false), isAway: true);
+      await tester.pump();
+      expect(_isSelected(tester, 'Now'), isTrue);
+    });
+
+    testGuide('does not go on at the ends of the guide', (tester) async {
+      final container = await _pump(
+        tester,
+        const GuideToolbar(hasTable: true),
+        size: _pc,
+        platform: TargetPlatform.windows,
+      );
+      final table = Object();
+      Future<void> stand({
+        required bool canGoEarlier,
+        required bool canGoLater,
+      }) async {
+        container.read(guideStandProvider.notifier).report(table, (
+          isAtChosenTime: false,
+          canGoEarlier: canGoEarlier,
+          canGoLater: canGoLater,
+        ));
+        await tester.pump();
+      }
+
+      await stand(canGoEarlier: false, canGoLater: true);
+      expect(_isEnabled(tester, 'Earlier'), isFalse);
+      expect(_isEnabled(tester, 'Later'), isTrue);
+      await stand(canGoEarlier: true, canGoLater: false);
+      expect(_isEnabled(tester, 'Earlier'), isTrue);
+      expect(_isEnabled(tester, 'Later'), isFalse);
+
+      // The keyboard stays on a button that has brought the table to the end.
+      // On any other one, the next press would do something else.
+      Focus.of(tester.element(find.byIcon(Icons.chevron_left))).requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(container.read(guideStepProvider), -1);
+      final focused = FocusManager.instance.primaryFocus;
+      await stand(canGoEarlier: false, canGoLater: true);
+      await tester.pump();
+      expect(FocusManager.instance.primaryFocus, focused);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump(const Duration(seconds: 1));
+      expect(container.read(guideStepProvider), -1);
+    });
+
     testGuide('brings a table back that was moved away', (tester) async {
       await _pump(tester, const GuideView(), size: _pc);
       double place() => tester.getTopLeft(find.text('Weather')).dx;
       final atFirst = place();
       await tester.tap(find.byTooltip('Earlier'));
       await _settle(tester);
+      expect(_isEnabled(tester, 'Earlier'), isFalse);
       await tester.drag(find.byType(GuideGrid), const Offset(-150, 0));
       await _settle(tester);
       expect(place(), lessThan(atFirst - 50));
 
-      expect(_isSelected(tester, 'Now'), isTrue);
+      expect(_isSelected(tester, 'Now'), isFalse);
       await _goTo(tester, 'Now');
       await _settle(tester);
       expect(place(), moreOrLessEquals(atFirst, epsilon: 1));
+      expect(_isSelected(tester, 'Now'), isTrue);
 
       await tester.tap(find.byTooltip('Later'));
       await _settle(tester);
@@ -546,6 +687,58 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
       expect(container.read(guideFilterProvider), isNull);
+    });
+
+    testGuide('shows all stations when nothing is left of a category',
+        (tester) async {
+      for (final (choice, stations) in [
+        // The last star was removed.
+        ('Favorites 1', [_movies, _espn, _tennis]),
+        // Another playlist, or a refresh of this one.
+        ('News 1', [_movies, _espn]),
+      ]) {
+        for (final isShown in [true, false]) {
+          final reason = '$choice, shown: $isShown';
+          final channels = StreamController<List<Channel>>()
+            ..add(channelsOf(_stations));
+          final isOpen = ValueNotifier(true);
+          final container = await _pump(
+            tester,
+            ValueListenableBuilder(
+              valueListenable: isOpen,
+              builder: (_, isOpen, _) => isOpen
+                  ? const GuideView(compact: true)
+                  : const SizedBox(),
+            ),
+            channels: channels.stream,
+          );
+          // Other parts of the app always do.
+          container.listen(channelsProvider, (_, _) {});
+          await tester.pump();
+          await tester.tap(find.byIcon(Icons.arrow_drop_down));
+          await tester.pump();
+          await tester.pump(const Duration(seconds: 1));
+          await tester.tap(find.text(choice));
+          await tester.pump();
+          await tester.pump(const Duration(seconds: 1));
+          expect(_order(tester), ['City News'], reason: reason);
+
+          isOpen.value = isShown;
+          await tester.pump(const Duration(seconds: 1));
+          channels.add(channelsOf(stations));
+          await tester.pump(const Duration(seconds: 1));
+          isOpen.value = true;
+          await tester.pump();
+          await tester.pump();
+          expect(tester.takeException(), isNull, reason: reason);
+          expect(container.read(guideFilterProvider), isNull, reason: reason);
+          expect(_order(tester).toSet(),
+              {for (final station in stations) station.name},
+              reason: reason);
+          expect(find.text('All stations'), findsOneWidget, reason: reason);
+          unawaited(channels.close());
+        }
+      }
     });
 
     testGuide('has no menu without a choice', (tester) async {
@@ -848,6 +1041,51 @@ void main() {
       expect(position().pixels, 0, reason: 'another list');
     });
 
+    testGuide('starts at the top for another playlist', (tester) async {
+      List<GuideStation> stationsOf(int playlist) => [
+            for (var i = 0; i < 40; i++)
+              GuideStation(guideId: 'station$i', channels: [
+                listedChannel(playlist * 100 + i, 'Station $i',
+                        epgId: 'station$i')
+                    .copyWith(playlistId: playlist),
+              ]),
+          ];
+      final channels = StreamController<List<Channel>>()
+        ..add(channelsOf(stationsOf(1)));
+      await _pump(
+        tester,
+        const GuideView(compact: true),
+        channels: channels.stream,
+        programs: [
+          for (var i = 0; i < 40; i++)
+            testProgram('station$i', 'Program $i', start: _at(19), end: _at(23)),
+        ],
+      );
+      await tester.pump();
+      ScrollPosition position() => tester
+          .state<ScrollableState>(find.descendant(
+            of: find.byType(GuideList),
+            matching: find.byType(Scrollable),
+          ))
+          .position;
+      Future<void> switchTo(int playlist) async {
+        channels.add(channelsOf(stationsOf(playlist)));
+        await tester.pump();
+        await tester.pump();
+      }
+
+      position().jumpTo(1000);
+      await tester.pump();
+      // A channel was watched, or the playlist refreshed.
+      await switchTo(1);
+      expect(position().pixels, 1000);
+      await switchTo(2);
+      expect(position().pixels, 0);
+      await switchTo(1);
+      expect(position().pixels, 1000);
+      unawaited(channels.close());
+    });
+
     testGuide('works with the keyboard', (tester) async {
       final container = await _pump(
         tester,
@@ -1075,6 +1313,7 @@ void main() {
     });
 
     testGuide('let the user pick one of several channels', (tester) async {
+      final semantics = tester.ensureSemantics();
       final program = _programs[2];
       final container = await open(tester, _tennis, program,
           playing: _tennis.channels[1]);
@@ -1083,16 +1322,20 @@ void main() {
       expect(
         {
           for (final channel in _tennis.channels)
-            channel.name: _isSelected(tester, channel.name),
+            channel.name: tester
+                .getSemantics(find.text(channel.name))
+                .flagsCollection
+                .isSelected,
         },
         {
-          'Tennis Channel (A)': false,
-          'Tennis Channel (B)': true,
-          'Tennis Channel (C)': false,
+          'Tennis Channel (A)': Tristate.isFalse,
+          'Tennis Channel (B)': Tristate.isTrue,
+          'Tennis Channel (C)': Tristate.isFalse,
         },
       );
+      semantics.dispose();
 
-      await tester.tap(_time('Tennis Channel (C)'));
+      await tester.tap(find.text('Tennis Channel (C)'));
       await _settle(tester);
       expect(_watched(container), [_tennis.channels[2].id]);
       expect(find.byType(Dialog), findsNothing);
@@ -1115,10 +1358,13 @@ void main() {
         tester,
         _espn,
         testProgram('station10', 'NFL Football',
-            start: _at(44), end: _at(47)),
+            start: _at(44),
+            end: _at(47),
+            description: 'The Raiders visit the 🏈 [NFL] Titans. [NEW]'),
         event: testEvent('Las Vegas Raiders', 'Tennessee Titans',
             start: _at(44), firstChannel: 100),
       );
+      expect(find.text('The Raiders visit the Titans.'), findsOneWidget);
       expect(find.text('Raiders at Titans'), findsOneWidget);
       expect(find.text('NFL Football'), findsOneWidget);
       expect(
@@ -1130,6 +1376,26 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await _settle(tester);
       expect(_details, findsNothing);
+    });
+
+    testGuide('show the end of a channel name, which tells it apart',
+        (tester) async {
+      final names = [
+        for (final quality in ['HD', 'FHD', '4K'])
+          'US: Food and Garden Television East $quality',
+      ];
+      final station =
+          testStation(50, names.first, others: names.skip(1).toList());
+      for (final textScale in [1.0, 1.5]) {
+        await open(tester, station, _bowlGame,
+            size: const Size(360, 640), textScale: textScale);
+        for (final name in names) {
+          final text = tester.renderObject<RenderParagraph>(find.descendant(
+              of: find.text(name), matching: find.byType(RichText)));
+          expect(text.didExceedMaxLines, isFalse, reason: name);
+          expect(tester.takeException(), isNull);
+        }
+      }
     });
 
     testGuide('have room for long texts everywhere', (tester) async {
@@ -1162,7 +1428,7 @@ void main() {
           expect(watch.hitTestable(), findsOneWidget, reason: '$size');
           expect(tester.getSize(watch).height, greaterThanOrEqualTo(48));
           expect(find.byTooltip('Close').hitTestable(), findsOneWidget);
-          await tester.ensureVisible(find.byType(FilterButton).last);
+          await tester.ensureVisible(find.byType(OutlinedButton).last);
           expect(tester.takeException(), isNull, reason: '$size');
         }
       }

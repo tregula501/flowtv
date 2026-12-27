@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flowtv/core/themes/app_theme.dart';
@@ -14,12 +15,15 @@ import 'package:flowtv/presentation/providers/guide_provider.dart';
 import 'package:flowtv/presentation/providers/today_provider.dart';
 import 'package:flowtv/presentation/providers/watch_controller.dart';
 import 'package:flowtv/presentation/widgets/common/app_error_view.dart';
+import 'package:flowtv/presentation/widgets/common/skeleton.dart';
 import 'package:flowtv/presentation/widgets/guide/grid_program.dart';
 import 'package:flowtv/presentation/widgets/guide/grid_row.dart';
 import 'package:flowtv/presentation/widgets/guide/grid_station.dart';
 import 'package:flowtv/presentation/widgets/guide/grid_steps.dart';
 import 'package:flowtv/presentation/widgets/guide/grid_strip.dart';
 import 'package:flowtv/presentation/widgets/guide/guide_grid.dart';
+import 'package:flowtv/presentation/widgets/today/your_channels.dart'
+    show ChannelLogo;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -59,6 +63,22 @@ class _FakeWatchController extends Fake implements WatchController {
     _ref.read(currentChannelProvider.notifier).select(channel);
   }
 }
+
+/// The stations, to change them during a test.
+class _Listed extends Notifier<List<GuideStation>> {
+  _Listed(this._first);
+
+  final List<GuideStation> _first;
+
+  @override
+  List<GuideStation> build() => _first;
+
+  void set(List<GuideStation> stations) => state = stations;
+}
+
+final _listed = NotifierProvider<_Listed, List<GuideStation>>(
+  () => _Listed(_stations),
+);
 
 class _Repository extends FakeEpgRepository {
   _Repository(super.programs);
@@ -170,7 +190,9 @@ Future<ProviderContainer> _pump(
       channelsProvider
           .overrideWith((ref) => Stream.value(channelsOf(stations ?? _stations))),
       sportEventsProvider.overrideWithValue(AsyncData(events)),
-      guideStationsProvider.overrideWithValue(AsyncData(stations ?? _stations)),
+      _listed.overrideWith(() => _Listed(stations ?? _stations)),
+      guideStationsProvider
+          .overrideWith((ref) => AsyncData(ref.watch(_listed))),
       guideChangesProvider.overrideWith(FakeGuideChanges.new),
       epgRepositoryProvider.overrideWithValue(
         repository ?? FakeEpgRepository(programs ?? _programs),
@@ -230,9 +252,19 @@ Finder _block(String title) =>
 
 Finder _row(GuideStation station) => find.byKey(ValueKey(station.guideId));
 
+final _infoButton = find.byTooltip('About this program');
+
+/// The mouse, from outside of the table on.
+Future<TestGesture> _mouse(WidgetTester tester) async {
+  final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+  await mouse.addPointer(location: Offset.zero);
+  addTearDown(mouse.removePointer);
+  return mouse;
+}
+
 double _hourWidth(double width) => width < 900 ? 220 : 260;
 
-double _stationWidth(double width) => width < 700 ? 96 : 188;
+double _stationWidth(double width) => width < 700 ? 112 : 188;
 
 /// Where [time] is on the screen, going by the label of the current time.
 double _xOf(
@@ -367,6 +399,118 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       expect(find.textContaining('\n'), findsNothing);
       await mouse.removePointer();
+    });
+
+    testGuide('nor has one that the right edge cuts', (tester) async {
+      // 504 pixels wide. There are 586 up to its end, and 438 up to the edge.
+      const title = 'A title of thirty-six letters, yes!!';
+      await _pump(tester, stations: [
+        _espn
+      ], programs: [
+        _program(_espn, title, _at(21), _at(23, 30)),
+      ]);
+      final mouse = await _mouse(tester);
+      await mouse.moveTo(tester.getTopLeft(_block(title)) + const Offset(9, 9));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('$title\n9:00 PM to 11:30 PM'), findsOneWidget);
+    });
+
+    for (final textScale in [1.0, 1.5]) {
+      testGuide('names of one family can be told apart, texts x$textScale',
+          (tester) async {
+        // The font of the tests is much wider than any real one.
+        final fonts = '${Platform.environment['FLUTTER_ROOT']}'
+            '/bin/cache/artifacts/material_fonts';
+        final font = File('$fonts/Roboto-Bold.ttf').readAsBytesSync();
+        await (FontLoader('Real')
+              ..addFont(Future.value(ByteData.sublistView(font))))
+            .load();
+        final theme = AppTheme.darkTheme;
+        final stations = [
+          for (final (i, name) in const [
+            'NBC Sports Boston',
+            'NBC Sports Chicago',
+            'Sky Sports Main Event',
+            'NFL Network',
+          ].indexed)
+            testStation(10 * i, name),
+        ];
+        await _pump(
+          tester,
+          width: 600,
+          textScale: textScale,
+          stations: stations,
+          theme: theme.copyWith(
+            textTheme: theme.textTheme.apply(fontFamily: 'Real'),
+          ),
+        );
+        for (final station in stations) {
+          final name = find.text(station.name);
+          final paragraph = tester.renderObject<RenderParagraph>(
+            find.descendant(of: name, matching: find.byType(RichText)),
+          );
+          expect(paragraph.didExceedMaxLines, isFalse, reason: station.name);
+          final row = tester.getRect(_row(station));
+          expect(tester.getRect(name).bottom, lessThanOrEqualTo(row.bottom));
+          expect(
+            tester
+                .getRect(find.descendant(
+                  of: _row(station),
+                  matching: find.byType(ChannelLogo),
+                ))
+                .top,
+            greaterThanOrEqualTo(row.top),
+          );
+        }
+      });
+    }
+
+    testGuide('the left edge does not make another time of one',
+        (tester) async {
+      await _pump(tester);
+      final strip = find.ancestor(
+        of: find.text('10:30 PM'),
+        matching: find.byType(GridStrip),
+      );
+      bool isPainted(String label) =>
+          tester.renderObject<RenderGridStrip>(strip).paintsChild(
+                tester.renderObject(find.ancestor(
+                  of: find.text(label),
+                  matching: find.byType(GridSlot),
+                )),
+              );
+      int painted() => find
+          .descendant(of: strip, matching: find.byType(Text))
+          .evaluate()
+          .where((text) => isPainted((text.widget as Text).data!))
+          .length;
+
+      // Its text begins after 8 pixels.
+      _timePosition(tester).jumpTo(_offsetOf(tester, _at(20, 30)) + 7);
+      await tester.pump();
+      expect(isPainted('8:30 PM'), isTrue);
+      expect(tester.renderObject(strip),
+          paintsExactlyCountTimes(#drawParagraph, painted()));
+      final before = painted();
+
+      _timePosition(tester).jumpTo(_timePosition(tester).pixels + 2);
+      await tester.pump();
+      expect(isPainted('8:30 PM'), isFalse);
+      expect(isPainted('9:00 PM'), isTrue);
+      expect(painted(), before - 1);
+      expect(tester.renderObject(strip),
+          paintsExactlyCountTimes(#drawParagraph, painted()));
+
+      // The current time as well.
+      final label = tester.getRect(find.text('8:07 PM'));
+      _timePosition(tester)
+          .jumpTo(_timePosition(tester).pixels + label.left - 188 - 1);
+      await tester.pump();
+      expect(isPainted('8:07 PM'), isTrue);
+      _timePosition(tester).jumpTo(_timePosition(tester).pixels + 3);
+      await tester.pump();
+      expect(isPainted('8:07 PM'), isFalse);
     });
 
     testGuide('24 hours', (tester) async {
@@ -508,6 +652,32 @@ void main() {
         );
         // The station next to it in the way now.
         expect(find.text('8:30 PM'), findsNothing);
+      });
+    }
+
+    for (final textScale in [1.0, 1.5]) {
+      testGuide('the line for now leaves the texts alone, texts x$textScale',
+          (tester) async {
+        await _pump(tester, textScale: textScale);
+        final block = _block('City Report');
+        final x = tester.widget<GridBlock>(block).now!.elapsed;
+        final Size(:width, :height) = tester.getSize(block);
+        final live = FlowColors.dark.live;
+        expect(
+          tester.renderObject(block),
+          paints
+            ..rrect()
+            ..rect(rect: Rect.fromLTWH(x - 1, 1, 2, 8), color: live)
+            ..rect(rect: Rect.fromLTWH(x - 1, height - 9, 2, 8), color: live)
+            ..rect(rect: Rect.fromLTRB(1, height - 4, x, height - 1))
+            ..rrect(),
+        );
+        expect(width, 130);
+        final top = tester.getRect(block).top;
+        expect(tester.getRect(find.text('City Report')).top,
+            greaterThanOrEqualTo(top + 9));
+        expect(tester.getRect(find.text('8:00 PM to 8:30 PM')).bottom,
+            lessThanOrEqualTo(top + height - 9));
       });
     }
 
@@ -856,6 +1026,61 @@ void main() {
       expect(_watched(container), isEmpty);
       await mouse.removePointer();
     });
+
+    for (final width in [760.0, 1000.0]) {
+      testGuide('it is in sight if the program is not, at a width of $width',
+          (tester) async {
+        final container = await _pump(tester, width: width);
+        final mouse = await _mouse(tester);
+        await mouse.moveTo(tester.getCenter(find.text('The Long Movie')));
+        await tester.pump();
+        expect(tester.getRect(_block('The Long Movie')).right,
+            greaterThan(width + 500));
+        expect(tester.getRect(_infoButton).right,
+            moreOrLessEquals(width, epsilon: 0.1));
+
+        // It stays there, and does not go further than the program.
+        final position = _timePosition(tester);
+        final start = position.pixels;
+        position.jumpTo(start + 100);
+        await tester.pump();
+        expect(tester.getRect(_infoButton).right,
+            moreOrLessEquals(width, epsilon: 0.1));
+        final end = tester.getRect(_block('The Long Movie')).right;
+        position.jumpTo(position.pixels + end - width + 200);
+        await tester.pump();
+        expect(tester.getRect(_infoButton).right,
+            moreOrLessEquals(width - 200, epsilon: 0.1));
+        position.jumpTo(start);
+        await tester.pump();
+
+        await tester.tap(_infoButton);
+        await _settle(tester);
+        expect(_inDetails('The Long Movie'), findsOneWidget);
+        expect(_watched(container), isEmpty);
+      });
+    }
+  });
+
+  testGuide('a touch that passes for a mouse leaves nothing highlighted',
+      (tester) async {
+    await _pump(tester);
+    Iterable<GridProgram> highlighted() => tester
+        .widgetList<GridProgram>(find.byType(GridProgram))
+        .where((block) => block.isHovered);
+    final finger = await tester.startGesture(
+      tester.getCenter(find.text('SportsCenter')),
+      kind: PointerDeviceKind.mouse,
+    );
+    await finger.moveBy(const Offset(0, -30));
+    await finger.up();
+    await tester.pump();
+    expect(highlighted(), isEmpty);
+
+    // A real mouse also moves without being pressed.
+    await finger.moveTo(tester.getCenter(find.text('SportsCenter')));
+    await tester.pump();
+    expect(highlighted(), hasLength(1));
   });
 
   group('Times', () {
@@ -999,7 +1224,360 @@ void main() {
     });
   });
 
+  group('The clock', () {
+    /// The table stands where it does at first.
+    void expectAtNow(WidgetTester tester, DateTime now) {
+      final label = find.text(DateFormat.jm().format(now));
+      expect(tester.getCenter(label).dx, moreOrLessEquals(268, epsilon: 0.1));
+    }
+
+    Future<void> goTo(
+      WidgetTester tester,
+      ProviderContainer container,
+      DateTime time,
+    ) async {
+      _clockOf(container).set(time);
+      await _settle(tester);
+    }
+
+    testGuide('takes the table along before it is out of sight',
+        (tester) async {
+      final container = await _pump(tester, width: 800);
+      final x = _timePosition(tester).pixels;
+      await goTo(tester, container, _at(21, 55));
+      expect(_timePosition(tester).pixels, x);
+
+      _clockOf(container).set(_at(22, 5));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(_timePosition(tester).isScrollingNotifier.value, isTrue);
+      await _settle(tester);
+      expectAtNow(tester, _at(22, 5));
+
+      // After a night, and again and again.
+      await goTo(tester, container, _at(32, 5));
+      expectAtNow(tester, _at(32, 5));
+      expect(
+        find.byWidgetPredicate(
+            (widget) => widget is GridBlock && widget.now != null),
+        findsWidgets,
+      );
+      await goTo(tester, container, _at(34, 5));
+      expectAtNow(tester, _at(34, 5));
+    });
+
+    testGuide('takes it along at once if the user wants no movement',
+        (tester) async {
+      final container = await _pump(tester, width: 800, reduceMotion: true);
+      _clockOf(container).set(_at(22, 5));
+      await tester.pump();
+      expect(_timePosition(tester).isScrollingNotifier.value, isFalse);
+      await tester.pump();
+      expectAtNow(tester, _at(22, 5));
+    });
+
+    testGuide('also after it has reached the time that was chosen',
+        (tester) async {
+      final container = await _pump(tester, width: 800);
+      container.read(guideTimeProvider.notifier).goTo(_at(22));
+      await _settle(tester);
+      final x = _timePosition(tester).pixels;
+      await goTo(tester, container, _at(21, 59));
+      await goTo(tester, container, _at(22));
+      expect(container.read(guideTimeProvider), isNull);
+      await goTo(tester, container, _at(24));
+      expect(_timePosition(tester).pixels, x);
+      await goTo(tester, container, _at(24, 30));
+      expectAtNow(tester, _at(24, 30));
+    });
+
+    testGuide('leaves it where the user has moved it', (tester) async {
+      final container = await _pump(tester, width: 800);
+      await tester.dragFrom(const Offset(700, 300), const Offset(-60, 0));
+      await _settle(tester);
+      final x = _timePosition(tester).pixels;
+      await goTo(tester, container, _at(22, 30));
+      await goTo(tester, container, _at(23, 30));
+      expect(_timePosition(tester).pixels, x);
+
+      // Until the user goes back to now.
+      container.read(guideTimeProvider.notifier)
+        ..goTo(_at(23, 30))
+        ..goTo(null);
+      await _settle(tester);
+      await goTo(tester, container, _at(25, 30));
+      expectAtNow(tester, _at(25, 30));
+    });
+
+    testGuide('waits for a finger', (tester) async {
+      final container = await _pump(tester, width: 800);
+      final x = _timePosition(tester).pixels;
+      // On the times above the programs.
+      final finger = await tester.startGesture(
+          tester.getTopLeft(find.byType(GuideGrid)) + const Offset(500, 18));
+      await goTo(tester, container, _at(22, 30));
+      expect(_timePosition(tester).pixels, x);
+      await finger.up();
+      await goTo(tester, container, _at(22, 31));
+      expectAtNow(tester, _at(22, 31));
+    });
+
+    testGuide('waits for the mouse on a program', (tester) async {
+      final container = await _pump(tester, width: 800);
+      final x = _timePosition(tester).pixels;
+      final mouse = await _mouse(tester);
+      await goTo(tester, container, _at(22));
+      await mouse.moveTo(tester.getCenter(find.text('SportsCenter')));
+      await goTo(tester, container, _at(22, 2));
+      expect(_timePosition(tester).pixels, x);
+
+      // Here is nothing.
+      await mouse.moveTo(Offset(
+        tester.getCenter(find.text('SportsCenter')).dx,
+        tester.getCenter(_row(_news)).dy,
+      ));
+      await goTo(tester, container, _at(22, 31));
+      expectAtNow(tester, _at(22, 31));
+    });
+
+    testGuide('does not wait for a mouse that nobody moves', (tester) async {
+      final container = await _pump(tester, width: 800);
+      final mouse = await _mouse(tester);
+      await mouse.moveTo(tester.getCenter(find.text('SportsCenter')));
+      await goTo(tester, container, _at(22, 30));
+      expectAtNow(tester, _at(22, 30));
+    });
+
+    testGuide('is followed below another page as well', (tester) async {
+      final container = await _pump(tester, width: 800);
+      final page = MaterialPageRoute<void>(builder: (_) => const Scaffold());
+      tester.state<NavigatorState>(find.byType(Navigator)).push(page);
+      await _settle(tester);
+      for (var minutes = 0; minutes <= 180; minutes += 15) {
+        await goTo(tester, container, _at(20, 15 + minutes));
+      }
+      tester.state<NavigatorState>(find.byType(Navigator)).pop();
+      await _settle(tester);
+      expect(container.read(guideStandProvider).isAtChosenTime, isTrue);
+      // And it goes on.
+      await goTo(tester, container, _at(27));
+      expectAtNow(tester, _at(27));
+    });
+
+    testGuide('is still in sight when the table gets narrower', (tester) async {
+      final container = await _pump(tester, width: 1300);
+      final x = _timePosition(tester).pixels;
+      await goTo(tester, container, _at(22, 30));
+      expect(_timePosition(tester).pixels, x);
+
+      tester.view.physicalSize = const Size(800, 620);
+      await tester.pump();
+      await tester.pump();
+      expectAtNow(tester, _at(22, 30));
+    });
+
+    testGuide('waits for the keyboard on a program', (tester) async {
+      final container = await _pump(tester, width: 800);
+      final x = _timePosition(tester).pixels;
+      for (var i = 0; i < 3; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+      }
+      await goTo(tester, container, _at(22, 30));
+      expect(_timePosition(tester).pixels, x);
+      // Also on the button of the program.
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await goTo(tester, container, _at(22, 31));
+      expect(_timePosition(tester).pixels, x);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await goTo(tester, container, _at(22, 32));
+      expectAtNow(tester, _at(22, 32));
+    });
+
+    testGuide('waits while the rows are moving', (tester) async {
+      final container = await _pump(tester, width: 800);
+      final x = _timePosition(tester).pixels;
+      await tester.flingFrom(
+          const Offset(600, 500), const Offset(0, -200), 1500);
+      await tester.pump(const Duration(milliseconds: 50));
+      _clockOf(container).set(_at(22, 30));
+      await _settle(tester);
+      expect(_timePosition(tester).pixels, x);
+      await goTo(tester, container, _at(22, 31));
+      expectAtNow(tester, _at(22, 31));
+    });
+
+    Future<void> sleepUntil(
+      WidgetTester tester,
+      ProviderContainer container,
+      DateTime time,
+    ) async {
+      const away = [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ];
+      away.forEach(tester.binding.handleAppLifecycleStateChanged);
+      for (final state in [
+        ...away.reversed.skip(1),
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      _clockOf(container).set(time);
+      await _settle(tester);
+    }
+
+    testGuide('takes it along when the app was away for long', (tester) async {
+      final container = await _pump(tester, width: 1600);
+      final x = _timePosition(tester).pixels;
+      await sleepUntil(tester, container, _at(20, 50));
+      expect(_timePosition(tester).pixels, x);
+
+      // It is still in sight, but it would not be for long.
+      await sleepUntil(tester, container, _at(23));
+      expectAtNow(tester, _at(23));
+
+      await tester.dragFrom(const Offset(900, 300), const Offset(-60, 0));
+      await _settle(tester);
+      final moved = _timePosition(tester).pixels;
+      await sleepUntil(tester, container, _at(25));
+      expect(_timePosition(tester).pixels, moved);
+    });
+  });
+
+  group('Where it stands', () {
+    const atChosen =
+        (isAtChosenTime: true, canGoEarlier: true, canGoLater: true);
+
+    testGuide('is known to the buttons that move it', (tester) async {
+      final container = await _pump(tester);
+      final told = <GuideStand>[];
+      container.listen(guideStandProvider, (_, stand) => told.add(stand));
+      GuideStand stand() => container.read(guideStandProvider);
+      await tester.pump();
+      expect(stand(), atChosen);
+
+      final steps = container.read(guideStepProvider.notifier)..earlier();
+      await _settle(tester);
+      expect(stand(),
+          (isAtChosenTime: false, canGoEarlier: false, canGoLater: true));
+      steps.later();
+      await _settle(tester);
+      expect(stand(),
+          (isAtChosenTime: false, canGoEarlier: true, canGoLater: true));
+
+      // As soon as it is on the way.
+      container.read(guideTimeProvider.notifier).goTo(_at(22));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(_timePosition(tester).isScrollingNotifier.value, isTrue);
+      expect(stand(), atChosen);
+      await _settle(tester);
+      expect(stand(), atChosen);
+
+      told.clear();
+      for (var i = 0; i < 20; i++) {
+        _timePosition(tester).jumpTo(_timePosition(tester).pixels + 10);
+        await tester.pump();
+      }
+      _timePosition(tester).jumpTo(_timePosition(tester).maxScrollExtent);
+      await tester.pump();
+      expect(told, [
+        (isAtChosenTime: false, canGoEarlier: true, canGoLater: true),
+        (isAtChosenTime: false, canGoEarlier: true, canGoLater: false),
+      ]);
+
+      // Nothing is left of it without a table.
+      await _show(tester, container, const SizedBox());
+      expect(stand(), atChosen);
+    });
+
+    testGuide('counts as moved when the user stops it on the way',
+        (tester) async {
+      final container = await _pump(tester);
+      container.read(guideTimeProvider.notifier).goTo(_at(22));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      final finger = await tester.startGesture(
+          tester.getTopLeft(find.byType(GuideGrid)) + const Offset(500, 18));
+      await finger.up();
+      await _settle(tester);
+      expect(_xOf(tester, _at(22)), greaterThan(200));
+      expect(container.read(guideStandProvider).isAtChosenTime, isFalse);
+    });
+
+    testGuide('is at a time that was chosen while there was no table',
+        (tester) async {
+      final container = await _pump(tester);
+      await tester.dragFrom(const Offset(900, 300), const Offset(-300, 0));
+      await _settle(tester);
+      expect(container.read(guideStandProvider).isAtChosenTime, isFalse);
+      await _show(tester, container, const SizedBox());
+      container.read(guideTimeProvider.notifier).goTo(_at(22));
+      await _show(tester, container, const GuideGrid());
+      await tester.pump();
+      expect(container.read(guideStandProvider).isAtChosenTime, isTrue);
+    });
+  });
+
   group('What is shown', () {
+    testGuide('starts at the top for another playlist', (tester) async {
+      final container = await _pump(tester);
+      final stations = container.read(_listed.notifier);
+      List<GuideStation> ofPlaylist(int id) => [
+            for (final station in _stations)
+              GuideStation(guideId: station.guideId, channels: [
+                for (final channel in station.channels)
+                  channel.copyWith(playlistId: id),
+              ]),
+          ];
+      _rowPosition(tester).jumpTo(640);
+      await tester.pump();
+      // The same ones after a refresh.
+      stations.set([..._stations.reversed]);
+      await tester.pump();
+      await tester.pump();
+      expect(_rowPosition(tester).pixels, 640);
+
+      stations.set(ofPlaylist(2));
+      await tester.pump();
+      await tester.pump();
+      expect(_rowPosition(tester).pixels, 0);
+
+      // Also if it was changed on another page.
+      _rowPosition(tester).jumpTo(640);
+      await tester.pump();
+      await _show(tester, container, const SizedBox());
+      stations.set(ofPlaylist(3));
+      await _show(tester, container, const GuideGrid());
+      expect(_rowPosition(tester).pixels, 0);
+    });
+
+    testGuide('are placeholders until the guide has been read', (tester) async {
+      final repository = FakeEpgRepository(_programs)..gate = Completer();
+      final container = await _pump(tester, repository: repository);
+      expect(find.byType(GridBlock), findsNothing);
+      final rows = _countOf<GridRow>();
+      expect(find.byType(ShimmerBox, skipOffstage: false),
+          findsNWidgets(3 * rows));
+      final box = tester.getRect(find.byType(ShimmerBox).first);
+      expect(box.left, 188);
+      expect(box.height, 64);
+      expect(find.text('ESPN'), findsOneWidget);
+      // There is nothing to open, and nothing breaks.
+      _timePosition(tester).jumpTo(_timePosition(tester).pixels + 300);
+      await tester.tapAt(box.center);
+      await _settle(tester);
+      expect(_watched(container), isEmpty);
+
+      repository.gate!.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(ShimmerBox), findsNothing);
+      expect(find.byType(GridBlock), findsWidgets);
+    });
+
     testGuide('starts at the top for another filter', (tester) async {
       final container = await _pump(tester);
       _rowPosition(tester).jumpTo(640);
@@ -1205,6 +1783,117 @@ void main() {
       expect(focused(tester), ['ESPN']);
       await press(tester, LogicalKeyboardKey.arrowUp);
       expect(focused(tester), isEmpty);
+    });
+
+    testGuide('the button of a program is in sight', (tester) async {
+      await _pump(tester);
+      for (var i = 0; i < 3; i++) {
+        await press(tester, LogicalKeyboardKey.tab);
+      }
+      await press(tester, LogicalKeyboardKey.arrowDown);
+      await press(tester, LogicalKeyboardKey.arrowDown);
+      expect(focused(tester), ['The Long Movie']);
+      await press(tester, LogicalKeyboardKey.tab);
+      expect(focused(tester), isEmpty);
+      expect(tester.getRect(_infoButton).right, lessThanOrEqualTo(1000.1));
+      await press(tester, LogicalKeyboardKey.enter);
+      expect(_inDetails('The Long Movie'), findsOneWidget);
+    });
+
+    testGuide('a program without room for its texts tells them',
+        (tester) async {
+      await _pump(tester);
+      for (var i = 0; i < 3; i++) {
+        await press(tester, LogicalKeyboardKey.tab);
+      }
+      await press(tester, LogicalKeyboardKey.arrowDown);
+      await press(tester, LogicalKeyboardKey.arrowDown);
+      expect(focused(tester), ['The Long Movie']);
+      expect(find.textContaining('\n'), findsNothing);
+      await press(tester, LogicalKeyboardKey.arrowUp);
+      await press(tester, LogicalKeyboardKey.arrowRight);
+      expect(focused(tester), ['Weather for the Week']);
+      final texts = find.text('Weather for the Week\n8:30 PM to 8:40 PM');
+      expect(texts, findsOneWidget);
+      // Below the program, also after the table has moved.
+      final before = tester.getRect(texts);
+      _timePosition(tester).jumpTo(_timePosition(tester).pixels - 50);
+      await tester.pump();
+      await tester.pump();
+      expect(tester.getRect(texts).left,
+          moreOrLessEquals(before.left + 50, epsilon: 0.1));
+      await press(tester, LogicalKeyboardKey.arrowDown);
+      expect(focused(tester), ['The Long Movie']);
+      expect(texts, findsNothing);
+
+      // The wheel moves the program away from it.
+      await press(tester, LogicalKeyboardKey.arrowUp);
+      expect(texts, findsOneWidget);
+      final mouse = TestPointer(1, PointerDeviceKind.mouse);
+      // Where nothing is that has a tooltip of its own.
+      await tester.sendEventToBinding(
+          mouse.hover(Offset(600, tester.getCenter(_row(_news)).dy)));
+      expect(texts, findsOneWidget);
+      await tester.sendEventToBinding(mouse.scroll(const Offset(0, 40)));
+      await _settle(tester);
+      expect(focused(tester), ['Weather for the Week']);
+      expect(texts, findsNothing);
+    });
+
+    testGuide('from a time with nothing on to the next program',
+        (tester) async {
+      final programs = [
+        _program(_espn, 'First', _at(20), _at(21)),
+        _program(_espn, 'Second', _at(21), _at(22)),
+        _program(_espn, 'Third', _at(22), _at(23)),
+        _program(_espn, 'Next day', _at(24 + 23), _at(24 + 24)),
+      ];
+      final container =
+          await _pump(tester, stations: [_espn], programs: programs);
+      container.read(guideTimeProvider.notifier).goTo(_at(24 + 12));
+      await _settle(tester);
+      for (var i = 0; i < 3; i++) {
+        await press(tester, LogicalKeyboardKey.tab);
+      }
+      expect(focused(tester), isEmpty);
+
+      var presses = 0;
+      while (focused(tester).isEmpty && presses < 12) {
+        await press(tester, LogicalKeyboardKey.arrowLeft);
+        presses++;
+      }
+      expect(focused(tester), ['Third']);
+      final third = tester.getRect(_block('Third'));
+      expect(third.right, greaterThan(188));
+      expect(third.left, lessThan(1000));
+      await press(tester, LogicalKeyboardKey.arrowLeft);
+      expect(focused(tester), ['Second']);
+
+      // And to the other side.
+      container.read(guideFilterProvider.notifier).select('US Sports');
+      _timePosition(tester).jumpTo(_offsetOf(tester, _at(24 + 12)));
+      await _settle(tester);
+      expect(focused(tester), isEmpty);
+      presses = 0;
+      while (focused(tester).isEmpty && presses < 12) {
+        await press(tester, LogicalKeyboardKey.arrowRight);
+        presses++;
+      }
+      expect(focused(tester), ['Next day']);
+      await press(tester, LogicalKeyboardKey.enter);
+      expect(_inDetails('Next day'), findsOneWidget);
+    });
+
+    testGuide('on a program as soon as there is one', (tester) async {
+      final repository = FakeEpgRepository(_programs)..gate = Completer();
+      await _pump(tester, repository: repository);
+      for (var i = 0; i < 3; i++) {
+        await press(tester, LogicalKeyboardKey.tab);
+      }
+      expect(focused(tester), isEmpty);
+      repository.gate!.complete();
+      await _settle(tester);
+      expect(focused(tester), ['Game Night']);
     });
 
     testGuide('a row with nothing in sight is left out', (tester) async {

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../domain/entities/guide.dart';
 import '../../providers/today_provider.dart';
+import '../common/skeleton.dart';
 import 'grid_program.dart';
 import 'grid_station.dart';
 import 'grid_strip.dart';
@@ -36,7 +37,9 @@ class GridRow extends ConsumerStatefulWidget {
   /// See [GridHours.shift].
   final double shift;
   final GuideStation station;
-  final List<GuideEntry> entries;
+
+  /// Null while they are being read.
+  final List<GuideEntry>? entries;
 
   /// Null if the keyboard is somewhere else.
   final GridFocus? focus;
@@ -46,6 +49,8 @@ class GridRow extends ConsumerStatefulWidget {
 }
 
 class _GridRowState extends ConsumerState<GridRow> with GridHours {
+  static const _noEntries = <GuideEntry>[];
+
   static final _notMouse = PointerDeviceKind.values.toSet()
     ..remove(PointerDeviceKind.mouse);
 
@@ -62,6 +67,8 @@ class _GridRowState extends ConsumerState<GridRow> with GridHours {
   DateTime? _hovered;
   DateTime? _pressed;
 
+  List<GuideEntry> get _entries => widget.entries ?? _noEntries;
+
   @override
   GridTable get table => widget.table;
 
@@ -77,7 +84,7 @@ class _GridRowState extends ConsumerState<GridRow> with GridHours {
 
   GuideEntry? _entryAt(double x) {
     final time = table.metrics.timeAt(table.position.pixels + x);
-    return widget.entries.firstWhereOrNull((entry) => entry.isOnAt(time));
+    return _entries.firstWhereOrNull((entry) => entry.isOnAt(time));
   }
 
   void _hover() {
@@ -100,7 +107,7 @@ class _GridRowState extends ConsumerState<GridRow> with GridHours {
   /// How many of the programs are over, and whether the next one is on now. The
   /// time itself changes twice a minute, but this does not.
   (int, bool) _progressAt(DateTime now) {
-    final entries = widget.entries;
+    final entries = _entries;
     final next = entries.indexWhere((entry) => entry.end.isAfter(now));
     return next == -1
         ? (entries.length, false)
@@ -126,12 +133,12 @@ class _GridRowState extends ConsumerState<GridRow> with GridHours {
   }
 
   List<Widget> _buildPrograms(int over, bool isNextOn) {
-    final GridRow(:station, :entries, :focus) = widget;
+    final GridRow(:station, :focus) = widget;
     final metrics = table.metrics;
     final (:from, :to) = hoursToBuild();
     final stationName = station.name;
     final built = <DateTime, (Object, Widget)>{};
-    for (final (i, entry) in entries.indexed) {
+    for (final (i, entry) in _entries.indexed) {
       final start = entry.start;
       if (!entry.end.isAfter(from)) continue;
       if (!start.isBefore(to)) break;
@@ -186,56 +193,80 @@ class _GridRowState extends ConsumerState<GridRow> with GridHours {
   @override
   Widget build(BuildContext context) {
     final (over, isNextOn) = ref.watch(nowProvider.select(_progressAt));
+    final programs = _buildPrograms(over, isNextOn);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SizedBox(width: table.metrics.stationWidth, child: _buildStation()),
         Expanded(
-          child: MouseRegion(
-            cursor:
-                _hovered == null ? MouseCursor.defer : SystemMouseCursors.click,
-            onEnter: _onMouse,
-            onHover: _onMouse,
-            onExit: (_) => _onMouse(null),
-            // The row takes all presses. That is a lot less than something to
-            // press in each program, and works at the same places.
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              excludeFromSemantics: true,
-              onTapDown: (details) =>
-                  _press(_entryAt(details.localPosition.dx)?.start),
-              onTapCancel: () => _press(null),
-              onTapUp: (details) {
-                _press(null);
-                final entry = _entryAt(details.localPosition.dx);
-                if (entry != null) _open(entry);
-              },
-              onSecondaryTapUp: (details) =>
-                  _showDetails(_entryAt(details.localPosition.dx)),
-              child: GestureDetector(
-                // A mouse has another button for that, and may be held down for
-                // a while before it drags the table.
-                supportedDevices: _notMouse,
-                excludeFromSemantics: true,
-                onLongPressStart: (details) {
-                  final entry = _entryAt(details.localPosition.dx);
-                  if (entry == null) return;
-                  Feedback.forLongPress(context);
-                  _showDetails(entry);
-                },
-                child: GridStrip(
-                  position: table.position,
-                  children: _buildPrograms(over, isNextOn),
-                ),
-              ),
-            ),
-          ),
+          child: widget.entries == null
+              ? _buildPlaceholders()
+              : _buildStrip(programs),
         ),
       ],
     );
   }
 
+  Widget _buildStrip(List<Widget> programs) => MouseRegion(
+        cursor: _hovered == null ? MouseCursor.defer : SystemMouseCursors.click,
+        onEnter: _onMouse,
+        onHover: _onMouse,
+        onExit: (_) => _onMouse(null),
+        // The row takes all presses. That is a lot less than something to
+        // press in each program, and works at the same places.
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          onTapDown: (details) =>
+              _press(_entryAt(details.localPosition.dx)?.start),
+          onTapCancel: () => _press(null),
+          onTapUp: (details) {
+            _press(null);
+            final entry = _entryAt(details.localPosition.dx);
+            if (entry != null) _open(entry);
+          },
+          onSecondaryTapUp: (details) =>
+              _showDetails(_entryAt(details.localPosition.dx)),
+          child: GestureDetector(
+            // A mouse has another button for that, and may be held down for
+            // a while before it drags the table.
+            supportedDevices: _notMouse,
+            excludeFromSemantics: true,
+            onLongPressStart: (details) {
+              final entry = _entryAt(details.localPosition.dx);
+              if (entry == null) return;
+              Feedback.forLongPress(context);
+              _showDetails(entry);
+            },
+            child: GridStrip(
+              position: table.position,
+              children: programs,
+            ),
+          ),
+        ),
+      );
+
+  /// An empty row would say that the station has nothing.
+  Widget _buildPlaceholders() {
+    final step = (shift * 4).round();
+    return Row(
+      children: [
+        for (final flex in [2 + step, 5 - step, 3])
+          Expanded(
+            flex: flex,
+            child: const ShimmerBox(
+              height: double.infinity,
+              margin: EdgeInsets.all(2),
+            ),
+          ),
+      ],
+    );
+  }
+
   void _onMouse(PointerEvent? event) {
+    // Some touch screens pass for a mouse. Nothing would ever take the highlight
+    // away again.
+    if (event != null && event.down) return;
     _mouseX = event?.localPosition.dx;
     _hover();
   }

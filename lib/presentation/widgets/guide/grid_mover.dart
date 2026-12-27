@@ -9,13 +9,17 @@ import '../../../core/themes/motion.dart';
 /// Scrolls a view, and knows where it will be in the end. Whoever presses "Later"
 /// twice wants to go twice as far, even if the first time is still under way.
 class GridMover {
-  GridMover({double initial = 0})
+  GridMover({double initial = 0, this.onStopped})
       : controller = ScrollController(
           initialScrollOffset: initial,
           keepScrollOffset: false,
         );
 
   final ScrollController controller;
+
+  /// Called when an animation has ended, also if the user has stopped it on the
+  /// way.
+  final VoidCallback? onStopped;
 
   double? _goal;
   int _moves = 0;
@@ -41,13 +45,14 @@ class GridMover {
     }
     _goal = end;
     unawaited(() async {
-      // Also ends when the user takes hold of the view on the way.
       await position.animateTo(
         end,
         duration: MotionTokens.emphasized,
         curve: MotionTokens.exit,
       );
-      if (move == _moves) _goal = null;
+      if (move != _moves) return;
+      _goal = null;
+      onStopped?.call();
     }());
   }
 }
@@ -64,6 +69,7 @@ class GridPlace {
 
   /// How far the stations were scrolled, and which ones.
   double top = 0;
+  int? playlistId;
   String? filter;
 }
 

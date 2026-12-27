@@ -40,6 +40,16 @@ class FakeEpgRepository extends Fake implements EpgRepository {
     }
     return found;
   }
+
+  @override
+  Future<EpgCoverage> getCoverage(DateTime time) async => {
+        for (final program in programs)
+          if (program.endTime.isAfter(time))
+            program.channelId: (
+              times: program.channelId.hashCode,
+              until: program.endTime,
+            ),
+      };
 }
 
 /// Does not listen to the database.
@@ -97,9 +107,13 @@ List<Override> guideOverrides({
   Duration length = const Duration(days: 3),
 }) {
   final start = (from ?? testNow).subtract(const Duration(minutes: 30));
+  // The table is never shorter, as in the real provider.
+  const least = Duration(hours: 6);
   return [
     guideStationsProvider.overrideWithValue(stations),
-    guideSpanProvider.overrideWithValue((from: start, to: start.add(length))),
+    guideSpanProvider.overrideWithValue(
+        (from: start, to: start.add(length < least ? least : length))),
+    guideEndProvider.overrideWithValue(start.add(length)),
     guideChangesProvider.overrideWith(FakeGuideChanges.new),
     epgRepositoryProvider
         .overrideWithValue(repository ?? FakeEpgRepository(programs)),

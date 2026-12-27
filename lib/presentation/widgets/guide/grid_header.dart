@@ -139,6 +139,7 @@ class _Times extends ConsumerWidget {
         key: ValueKey(time),
         left: left,
         width: metrics.hourWidth / 2,
+        textStart: _padding,
         child: Container(
           alignment: AlignmentDirectional.centerStart,
           // The border takes the first one of it.
@@ -161,6 +162,7 @@ class _Times extends ConsumerWidget {
           key: const ValueKey('now'),
           left: nowLeft,
           width: nowWidth,
+          textStart: 1,
           child: Center(child: Text(nowLabel, maxLines: 1, style: nowStyle)),
         ),
       ],

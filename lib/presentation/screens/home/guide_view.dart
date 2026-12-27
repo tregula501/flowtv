@@ -8,6 +8,7 @@ import '../../providers/guide_provider.dart';
 import '../../widgets/channel_grid.dart' show iconButtonStyle;
 import '../../widgets/common/app_error_view.dart';
 import '../../widgets/common/skeleton.dart';
+import '../../widgets/guide/grid_metrics.dart';
 import '../../widgets/guide/guide_actions.dart';
 import '../../widgets/guide/guide_grid.dart';
 import '../../widgets/guide/guide_list.dart';
@@ -190,7 +191,7 @@ class GuideSkeleton extends StatelessWidget {
           itemBuilder: (_, index) => Row(
             children: [
               ShimmerBox(
-                width: constraints.maxWidth < 700 ? 92 : 184,
+                width: GridMetrics.stationWidthIn(constraints.maxWidth) - 4,
                 height: 60,
                 margin: const EdgeInsets.all(2),
               ),

@@ -34,17 +34,23 @@ class GridStation extends ConsumerWidget {
         station.channels.any((channel) => channel.id == current?.id)));
     void open() => openStation(ref, station);
 
-    final logo = ChannelLogo(channel: station.channel);
+    // Lower where the name needs the room below it.
+    final logo = SizedBox(
+      width: 52,
+      height: isNarrow ? 28 : 38,
+      child: ChannelLogo(channel: station.channel),
+    );
     final name = Text(
       station.name,
-      maxLines: isNarrow ? 1 : 2,
+      // Stations of one family only differ at the end of their names.
+      maxLines: 2,
       overflow: TextOverflow.ellipsis,
       textAlign: isNarrow ? TextAlign.center : null,
       style: TextStyle(
         color: isPlaying ? colors.onSelected : foreground,
         fontSize: isNarrow ? 12 : 13,
         fontWeight: FontWeight.w600,
-        height: cardLineHeight,
+        height: isNarrow ? 1.2 : cardLineHeight,
       ),
     );
     final label = AppLocalizations.of(context)!.watchChannel(station.name);
@@ -66,7 +72,7 @@ class GridStation extends ConsumerWidget {
             canRequestFocus: false,
             child: Container(
               padding: isNarrow
-                  ? const EdgeInsets.fromLTRB(4, 3, 7, 3)
+                  ? const EdgeInsets.fromLTRB(4, 2, 7, 2)
                   : const EdgeInsets.fromLTRB(13, 3, 10, 3),
               foregroundDecoration: BoxDecoration(
                 border: isFocused

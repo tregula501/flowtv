@@ -43,7 +43,7 @@ class _Changes extends GuideChangesNotifier {
 
 /// Gives what the test puts in, when the test wants it.
 class _FakeRepository extends EpgRepository {
-  EpgCoverage coverage = (stations: const {}, until: null);
+  EpgCoverage coverage = const {};
 
   /// By the start of the piece. One that is missing never arrives.
   final pieces = <DateTime, FutureOr<List<EpgProgram>> Function()>{};
@@ -271,6 +271,7 @@ void main() {
       expect(states.last.value, isEmpty);
       expect(container.read(guideFiltersProvider), isEmpty);
       expect(container.read(visibleStationsProvider), isEmpty);
+      expect(container.read(guideEndProvider), isNull);
       final span = container.read(guideSpanProvider);
       expect(span.to.difference(span.from), _hour * 6);
     });
@@ -380,6 +381,29 @@ void main() {
       expect(names(container.read(visibleStationsProvider)),
           ['Arena 1', 'Arena 2']);
       expect(container.read(guideFilterProvider), isNull);
+    });
+
+    test('goes as far as the guide of the active playlist', () async {
+      await addPlaylist('A', channels: [
+        channel('Arena 1', 'arena1'),
+        channel('Arena 2', 'arena2'),
+      ]);
+      final b = await addPlaylist('B', isActive: false, channels: [
+        channel('Arena 3', 'arena3'),
+      ]);
+      await addProgram('arena1', 'News', testNow.add(_hour * 24));
+      await addProgram('arena2', 'News', testNow);
+      await addProgram('arena3', 'News', testNow.add(_hour * 24 * 6));
+      final container = open();
+      final states = watchStations(container);
+      container.listen(guideSpanProvider, (_, _) {});
+      await waitUntil(() => states.last.hasValue);
+      expect(container.read(guideSpanProvider).to, testNow.add(_hour * 25));
+
+      await container.read(playlistManagerProvider).setActivePlaylist(b);
+      await waitUntil(() => names(states.last.value).contains('Arena 3'));
+      expect(container.read(guideSpanProvider).to,
+          testNow.add(_hour * (24 * 6 + 1)));
     });
 
     test('a download does not empty the guide', () async {
@@ -1049,17 +1073,25 @@ void main() {
     });
 
     test('the guide goes until the last program, within reason', () async {
+      final arena = GuideStation(
+          guideId: 'arena',
+          channels: [listedChannel(1, 'Arena', epgId: 'arena')]);
       Future<Duration> length(DateTime? until) async {
         final repository = _FakeRepository()
-          ..coverage = (stations: const {'arena': 1}, until: until);
+          ..coverage = {
+            if (until != null) 'arena': (times: 1, until: until),
+          };
         final container = ProviderContainer(overrides: [
           nowProvider.overrideWith(() => _TestNow(testNow)),
           guideChangesProvider.overrideWith(_Changes.new),
           epgRepositoryProvider.overrideWithValue(repository),
+          guideStationsProvider.overrideWithValue(AsyncData([arena])),
         ]);
         addTearDown(container.dispose);
         container.listen(guideSpanProvider, (_, _) {});
         await settle();
+        // Unlike the table, it is as short as it is.
+        expect(container.read(guideEndProvider), until);
         final span = container.read(guideSpanProvider);
         return span.to.difference(span.from);
       }

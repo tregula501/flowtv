@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/utils/logger.dart';
 import '../../core/utils/text_folding.dart';
 import '../../data/datasources/local/database_service.dart';
+import '../../data/repositories/epg_repository.dart' show EpgCoverage;
 import '../../domain/entities/guide.dart';
 import '../../domain/entities/sport_event.dart';
 import '../../domain/services/team_names.dart';
@@ -15,15 +16,18 @@ import 'epg_provider.dart';
 import 'playlist_provider.dart';
 import 'today_provider.dart';
 
-/// Which stations have a program from now on, and until when the guide goes.
-final _coverageProvider =
-    FutureProvider<({Content<Map<String, int>> stations, DateTime? until})>(
-        (ref) async {
+// What is made from the channels and the guide is forgotten when the guide is
+// closed (autoDispose). If it was kept, the first widget that asks for it again
+// would bring it up to date. That changes one provider after the other in the
+// middle of a build, which Riverpod does not allow.
+
+/// Which stations have a program from now on, in all playlists. Reading it takes
+/// a moment, so this one stays.
+final _coverageProvider = FutureProvider<Content<EpgCoverage>>((ref) async {
   final hour = ref.watch(nowProvider.select(hourOf));
   ref.watch(guideChangesProvider);
   try {
-    final found = await ref.read(epgRepositoryProvider).getCoverage(hour);
-    return (stations: Content(found.stations), until: found.until);
+    return Content(await ref.read(epgRepositoryProvider).getCoverage(hour));
   } catch (e) {
     AppLogger.warning('Could not read the TV guide: $e');
     rethrow;
@@ -42,7 +46,8 @@ _Failure? _failureOf(AsyncValue<Object?> state) => switch (state) {
     };
 
 /// Null while the channels or the guide are loading.
-final _stationsProvider = Provider<Content<List<GuideStation>>?>((ref) {
+final _stationsProvider =
+    Provider.autoDispose<Content<List<GuideStation>>?>((ref) {
   // Until the playlists are there, it looks as if there were no channels.
   final isStarting = ref.watch(
       playlistsProvider.select((stored) => !stored.hasValue && !stored.hasError));
@@ -50,7 +55,7 @@ final _stationsProvider = Provider<Content<List<GuideStation>>?>((ref) {
       // Reloading means that they are those of another playlist.
       (stored) => stored.isReloading ? null : stored.value));
   final guide = ref.watch(_coverageProvider.select((coverage) {
-    final stations = coverage.value?.stations;
+    final stations = coverage.value;
     // After the first download, there is no guide until it has been read.
     final isUnknown = coverage.isLoading && (stations?.value.isEmpty ?? true);
     return isUnknown ? null : stations;
@@ -66,7 +71,7 @@ final _stationsProvider = Provider<Content<List<GuideStation>>?>((ref) {
 
   // The same station can have two ids, because the provider has put its guide
   // together from several sources. Then the name and all times are the same.
-  final byTimes = <int, List<String>>{};
+  final byTimes = <Object, List<String>>{};
   for (final guideId in byGuideId.keys) {
     byTimes.putIfAbsent(guide.value[guideId]!, () => []).add(guideId);
   }
@@ -99,7 +104,8 @@ final _stationsProvider = Provider<Content<List<GuideStation>>?>((ref) {
 ///
 /// To try again after an error, invalidate [channelsProvider] and call `reload`
 /// of [guideChangesProvider].
-final guideStationsProvider = Provider<AsyncValue<List<GuideStation>>>((ref) {
+final guideStationsProvider =
+    Provider.autoDispose<AsyncValue<List<GuideStation>>>((ref) {
   final failed = ref.watch(channelsProvider.select(_failureOf)) ??
       ref.watch(_coverageProvider.select(_failureOf));
   if (failed != null) return AsyncError(failed.error, failed.stackTrace);
@@ -123,27 +129,35 @@ List<Channel> _bestFirst(List<Channel> channels) {
   return sorted;
 }
 
+/// What was chosen last, for when the guide is opened again.
+class _ChosenFilter {
+  String? key;
+}
+
+final _chosenFilterProvider = Provider((ref) => _ChosenFilter());
+
 /// The category the guide is limited to: null for all, [favoritesFilterKey], or
 /// the name of a category.
 class GuideFilterNotifier extends Notifier<String?> {
   @override
   String? build() {
+    final chosen = ref.watch(_chosenFilterProvider);
+    final filters = ref.watch(guideFiltersProvider);
     // Nothing would be left on the screen after a refresh or a star.
-    ref.listen(guideFiltersProvider, (_, filters) {
-      if (state != null &&
-          filters.isNotEmpty &&
-          !filters.any((filter) => filter.key == state)) {
-        state = null;
-      }
-    });
-    return null;
+    if (filters.isNotEmpty &&
+        !filters.any((filter) => filter.key == chosen.key)) {
+      chosen.key = null;
+    }
+    return chosen.key;
   }
 
-  void select(String? filter) => state = filter;
+  void select(String? filter) =>
+      state = ref.read(_chosenFilterProvider).key = filter;
 }
 
 final guideFilterProvider =
-    NotifierProvider<GuideFilterNotifier, String?>(GuideFilterNotifier.new);
+    NotifierProvider.autoDispose<GuideFilterNotifier, String?>(
+        GuideFilterNotifier.new);
 
 /// A choice for [guideFilterProvider] and how many stations it leaves.
 typedef GuideFilter = ({String? key, int count});
@@ -156,7 +170,7 @@ bool _matches(GuideStation station, String? filter) => switch (filter) {
 
 /// The filters that leave something, those with the most stations first after
 /// "all" and the favorites.
-final guideFiltersProvider = Provider<List<GuideFilter>>((ref) {
+final guideFiltersProvider = Provider.autoDispose<List<GuideFilter>>((ref) {
   final stations =
       ref.watch(guideStationsProvider).value ?? const <GuideStation>[];
   if (stations.isEmpty) return const [];
@@ -180,7 +194,8 @@ final guideFiltersProvider = Provider<List<GuideFilter>>((ref) {
 });
 
 /// The stations the guide shows.
-final visibleStationsProvider = Provider<List<GuideStation>>((ref) {
+final visibleStationsProvider =
+    Provider.autoDispose<List<GuideStation>>((ref) {
   final filter = ref.watch(guideFilterProvider);
   final stations =
       ref.watch(guideStationsProvider).value ?? const <GuideStation>[];
@@ -191,16 +206,28 @@ final visibleStationsProvider = Provider<List<GuideStation>>((ref) {
   ];
 });
 
+/// When the last program of all [guideStationsProvider] is over. Null if there is
+/// none, and until that is known.
+final guideEndProvider = Provider.autoDispose<DateTime?>((ref) {
+  final stations =
+      ref.watch(guideStationsProvider).value ?? const <GuideStation>[];
+  final coverage = ref.watch(_coverageProvider.select((c) => c.value))?.value;
+  return [
+    for (final station in stations) ?coverage?[station.guideId]?.until,
+  ].maxOrNull;
+});
+
 /// From when to when the guide can be scrolled: from the half hour before now to
-/// the last program, but no more than a week.
-final guideSpanProvider = Provider<({DateTime from, DateTime to})>((ref) {
+/// the last program, but at least six hours and no more than a week.
+final guideSpanProvider =
+    Provider.autoDispose<({DateTime from, DateTime to})>((ref) {
   final from = ref.watch(nowProvider.select((now) {
     final hour = hourOf(now);
     return now.minute < 30
         ? hour.subtract(const Duration(minutes: 30))
         : hour;
   }));
-  final until = ref.watch(_coverageProvider.select((c) => c.value?.until));
+  final until = ref.watch(guideEndProvider);
   final least = from.add(const Duration(hours: 6));
   final most = from.add(const Duration(days: 7));
   var to = until ?? least;
@@ -212,8 +239,8 @@ final guideSpanProvider = Provider<({DateTime from, DateTime to})>((ref) {
 /// The hour of the evening that people look for.
 const _evening = 20;
 
-/// The times one can go to with one press, from tonight on. "Now" comes on top
-/// of these.
+/// The times one can go to with one press, from tonight on, for a guide that ends
+/// at [until]. "Now" comes on top of these.
 List<DateTime> guideJumps(DateTime now, DateTime until) => [
       for (var day = 0; day < 7; day++)
         if (DateTime(now.year, now.month, now.day + day, _evening)
@@ -275,7 +302,7 @@ final _pieceProvider = FutureProvider.autoDispose
 
 /// The games each station shows, by guide id.
 final _eventsByStationProvider =
-    Provider<Map<String, List<SportEvent>>>((ref) {
+    Provider.autoDispose<Map<String, List<SportEvent>>>((ref) {
   final byStation = <String, List<SportEvent>>{};
   final events = ref.watch(sportEventsProvider).value ?? const <SportEvent>[];
   for (final event in events) {

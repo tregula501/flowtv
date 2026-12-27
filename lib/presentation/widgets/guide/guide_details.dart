@@ -14,9 +14,9 @@ import '../common/press_shield.dart';
 import '../today/event_card.dart' show cardLineHeight, pageClicksProvider;
 import '../today/event_labels.dart';
 import '../today/event_tile.dart' show spacePresses;
-import '../today/league_filter.dart' show FilterButton;
 import '../today/your_channels.dart' show ChannelLogo;
 import 'guide_actions.dart';
+import 'guide_toolbar.dart' show guideButtonStyle;
 
 /// Tell more about [entry]: when it is on, what it is about, and which channels
 /// have it.
@@ -76,7 +76,6 @@ class _Details extends ConsumerWidget {
       fontSize: 13,
       height: cardLineHeight,
     );
-    final description = entry.program.description?.trim() ?? '';
     final hasChoice = station.channels.length > 1;
 
     // Close first: on a phone the player takes the place of the page.
@@ -166,7 +165,7 @@ class _Details extends ConsumerWidget {
                             ),
                           ],
                         ),
-                        if (description.isNotEmpty) ...[
+                        if (entry.description case final description?) ...[
                           const SizedBox(height: 16),
                           Text(
                             description,
@@ -192,6 +191,7 @@ class _Details extends ConsumerWidget {
                           ),
                           Wrap(
                             spacing: 8,
+                            runSpacing: 4,
                             children: [
                               for (final channel in station.channels)
                                 _ChannelButton(
@@ -257,7 +257,8 @@ class _Details extends ConsumerWidget {
   }
 }
 
-/// One of several channels that have the program.
+/// One of several channels that have the program. Its name can take several
+/// lines: often only the end tells it from the others.
 class _ChannelButton extends ConsumerWidget {
   const _ChannelButton({required this.channel, required this.onPressed});
 
@@ -265,11 +266,28 @@ class _ChannelButton extends ConsumerWidget {
   final VoidCallback onPressed;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => FilterButton(
-        label: channel.name,
-        isSelected: ref.watch(
-          currentChannelProvider.select((current) => current?.id == channel.id),
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isPlaying = ref.watch(
+      currentChannelProvider.select((current) => current?.id == channel.id),
+    );
+    final colors = FlowColors.of(context);
+    return MergeSemantics(
+      child: Semantics(
+        selected: isPlaying,
+        child: OutlinedButton(
+          onPressed: onPressed,
+          style: guideButtonStyle(
+            context,
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+            foreground: isPlaying
+                ? colors.onSelected
+                : Theme.of(context).colorScheme.onSurface,
+            background: isPlaying ? colors.selected : null,
+            border: isPlaying ? colors.selected : colors.controlBorder,
+          ),
+          child: Text(channel.name),
         ),
-        onPressed: onPressed,
-      );
+      ),
+    );
+  }
 }

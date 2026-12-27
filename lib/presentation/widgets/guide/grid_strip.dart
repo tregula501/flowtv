@@ -64,19 +64,29 @@ class GridSlot extends ParentDataWidget<GridSlotData> {
     super.key,
     required this.left,
     required this.width,
+    this.textStart,
     required super.child,
   });
 
   final double left;
   final double width;
 
+  /// Where the text of the child starts, if it must not be cut: what the left
+  /// edge leaves of "11:30 PM" is another time. The child is not painted then.
+  final double? textStart;
+
   @override
   void applyParentData(RenderObject renderObject) {
     final slot = renderObject.parentData! as GridSlotData;
-    if (slot.left == left && slot.width == width) return;
+    if (slot.left == left &&
+        slot.width == width &&
+        slot.textStart == textStart) {
+      return;
+    }
     slot
       ..left = left
-      ..width = width;
+      ..width = width
+      ..textStart = textStart;
     renderObject.parent?.markNeedsLayout();
   }
 
@@ -87,12 +97,13 @@ class GridSlot extends ParentDataWidget<GridSlotData> {
 class GridSlotData extends ContainerBoxParentData<RenderBox> {
   double left = 0;
   double width = 0;
+  double? textStart;
 }
 
 /// A part of the table that [position] moves sideways: the header, or a row.
 ///
 /// Moving it only paints it at another place. Its children keep their size and
-/// their picture, except for a [GridBlock] that the left edge cuts.
+/// their picture, except for a [GridBlock] that an edge cuts.
 class GridStrip extends MultiChildRenderObjectWidget {
   const GridStrip({super.key, required this.position, super.children});
 
@@ -145,12 +156,21 @@ class RenderGridStrip extends RenderBox
   double _cutOf(RenderBox child) =>
       _isInSight(child) ? max(0, -_xOf(child)) : 0;
 
+  /// The room for the texts of [block]. The right edge just cuts them off, as
+  /// long as there is no button behind them that has to stay in sight.
+  double _roomOf(RenderGridBlock block) {
+    final width = _slotOf(block).width;
+    final end = block._widget.hasButton && _isInSight(block)
+        ? min(width, size.width - _xOf(block))
+        : width;
+    return end - _cutOf(block);
+  }
+
   void _onMoved() {
     for (var child = firstChild; child != null; child = childAfter(child)) {
       if (child is! RenderGridBlock) continue;
-      final cut = _cutOf(child);
-      if (child._fits(_slotOf(child).width - cut)) {
-        child._cut = cut;
+      if (child._fits(_roomOf(child))) {
+        child._cut = _cutOf(child);
       } else {
         markNeedsLayout();
       }
@@ -204,8 +224,7 @@ class RenderGridStrip extends RenderBox
   }
 
   void _layoutBlock(RenderGridBlock block, double width) {
-    final cut = _cutOf(block);
-    final visible = width - cut;
+    final visible = _roomOf(block);
     // The least width is the room for its texts. It stays the same for as long
     // as they fit, and then there is nothing to do.
     void layout(double room) => block.layout(
@@ -221,7 +240,7 @@ class RenderGridStrip extends RenderBox
     layout(block._fits(visible) ? min(block._room!, width) : visible);
     // It may have got other texts just now.
     if (!block._fits(visible)) layout(visible);
-    block._cut = cut;
+    block._cut = _cutOf(block);
   }
 
   @override
@@ -235,9 +254,16 @@ class RenderGridStrip extends RenderBox
     );
   }
 
+  @override
+  bool paintsChild(RenderBox child) {
+    final textStart = _slotOf(child).textStart;
+    return _isInSight(child) &&
+        (textStart == null || _xOf(child) + textStart >= 0);
+  }
+
   void _paintChildren(PaintingContext context, Offset offset) {
     for (var child = firstChild; child != null; child = childAfter(child)) {
-      if (_isInSight(child)) {
+      if (paintsChild(child)) {
         context.paintChild(child, offset + Offset(_xOf(child), 0));
       }
     }
@@ -302,8 +328,8 @@ class RenderGridStrip extends RenderBox
 }
 
 /// How much of the width of a program is over. That much gets a line in [color]
-/// at the bottom, and its end one in [lineColor] from top to bottom, which goes on
-/// through all rows. It is behind the texts, or nobody could read them.
+/// at the bottom. At its end, the line in [lineColor] that goes through all rows
+/// is only seen above and below the texts, or nobody could read them.
 typedef GridNow = ({double elapsed, Color color, Color lineColor});
 
 /// A program in a [GridStrip]. If the left edge cuts it, its box and its texts
@@ -348,6 +374,10 @@ class GridBlock extends SingleChildRenderObjectWidget {
 
   @override
   void updateRenderObject(BuildContext context, RenderGridBlock renderObject) {
+    // The button changes the room for the texts.
+    if (renderObject._widget.hasButton != hasButton) {
+      renderObject.markNeedsLayout();
+    }
     renderObject
       .._widget = this
       ..markNeedsPaint()
@@ -362,6 +392,10 @@ class RenderGridBlock extends RenderShiftedBox {
   static const _margin = 1.0;
   static const _radius = Radius.circular(8);
   static const _elapsedHeight = 3.0;
+
+  /// How much of the line for now is seen at the top and at the bottom. The texts
+  /// begin after 14 pixels.
+  static const _tickHeight = 8.0;
 
   GridBlock _widget;
 
@@ -423,12 +457,14 @@ class RenderGridBlock extends RenderShiftedBox {
 
     if (_widget.now case (:final elapsed, :final color, :final lineColor)) {
       final x = offset.dx + elapsed;
+      final line = Paint()..color = lineColor;
       canvas
         ..save()
         ..clipRRect(shape)
+        ..drawRect(Rect.fromLTWH(x - 1, box.top, 2, _tickHeight), line)
         ..drawRect(
-          Rect.fromLTRB(x - 1, box.top, x + 1, box.bottom),
-          Paint()..color = lineColor,
+          Rect.fromLTWH(x - 1, box.bottom - _tickHeight, 2, _tickHeight),
+          line,
         )
         ..drawRect(
           Rect.fromLTRB(

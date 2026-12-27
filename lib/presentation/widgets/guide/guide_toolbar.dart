@@ -34,7 +34,7 @@ class GuideToolbar extends ConsumerWidget {
           final width = constraints.maxWidth;
           return Row(
             children: [
-              const Expanded(child: _Times()),
+              Expanded(child: _Times(hasTable: hasTable)),
               if (hasTable && width >= scaler.scale(640)) const _Steps(),
               Padding(
                 padding: const EdgeInsets.only(left: 4, right: 16),
@@ -56,19 +56,34 @@ class GuideToolbar extends ConsumerWidget {
 
 /// "Now", "Tonight 8:00 PM", "Mon 8:00 PM" in a row that scrolls sideways.
 class _Times extends ConsumerWidget {
-  const _Times();
+  const _Times({required this.hasTable});
+
+  final bool hasTable;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
     final now = ref.watch(nowProvider);
-    final until = ref.watch(guideSpanProvider.select((span) => span.to));
+    final until = ref.watch(guideEndProvider);
     final chosen = ref.watch(guideTimeProvider);
+    // A table can be moved away from it, a list cannot.
+    final isThere = !hasTable ||
+        ref.watch(guideStandProvider.select((stand) => stand.isAtChosenTime));
+
+    final times = [if (until != null) ...guideJumps(now, until)];
+    // Shortly before it comes, it is not offered any more. But something has to
+    // say which time is shown.
+    if (chosen != null && !times.contains(chosen)) {
+      times
+        ..add(chosen)
+        ..sort();
+    }
 
     Widget button(DateTime? time, String label) => Builder(
+          key: ValueKey(time),
           builder: (context) => FilterButton(
             label: label,
-            isSelected: time == chosen,
+            isSelected: isThere && time == chosen,
             onPressed: () {
               _goTo(ref, time);
               // It may have been half hidden at the end of the row.
@@ -95,8 +110,7 @@ class _Times extends ConsumerWidget {
           spacing: 8,
           children: [
             button(null, l10n.now),
-            for (final time in guideJumps(now, until))
-              button(time, _label(context, time, now)),
+            for (final time in times) button(time, _label(context, time, now)),
           ],
         ),
       ),
@@ -129,22 +143,44 @@ class _Steps extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
-    Widget button(IconData icon, String tooltip, VoidCallback onPressed) =>
+    final stand = ref.watch(guideStandProvider);
+    Widget button(
+      IconData icon,
+      String tooltip, {
+      required bool isEnabled,
+      required void Function(GuideStepNotifier table) move,
+    }) =>
         IconButton(
           icon: Icon(icon),
           tooltip: tooltip,
           style: iconButtonStyle(context),
-          onPressed: onPressed,
+          onPressed: isEnabled
+              ? () => move(ref.read(guideStepProvider.notifier))
+              : null,
         );
 
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        button(Icons.chevron_left, l10n.earlier,
-            () => ref.read(guideStepProvider.notifier).earlier()),
-        button(Icons.chevron_right, l10n.later,
-            () => ref.read(guideStepProvider.notifier).later()),
-      ],
+    return MediaQuery(
+      // The keyboard stays on a button that has just moved the table to the end.
+      // It would go to another one, and the next press do something else.
+      data: MediaQuery.of(context)
+          .copyWith(navigationMode: NavigationMode.directional),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          button(
+            Icons.chevron_left,
+            l10n.earlier,
+            isEnabled: stand.canGoEarlier,
+            move: (table) => table.earlier(),
+          ),
+          button(
+            Icons.chevron_right,
+            l10n.later,
+            isEnabled: stand.canGoLater,
+            move: (table) => table.later(),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -162,26 +198,14 @@ class _StationFilter extends ConsumerWidget {
     final chosen = filters.firstWhereOrNull((f) => f.key == selected) ??
         filters.first;
 
-    final theme = Theme.of(context);
     final colors = FlowColors.of(context);
-    final foreground = theme.colorScheme.onSurface;
     return OutlinedButton(
       onPressed: () => _choose(context, ref, filters, chosen),
-      style: OutlinedButton.styleFrom(
-        foregroundColor: foreground,
-        minimumSize: const Size(0, 36),
+      style: guideButtonStyle(
+        context,
         padding: const EdgeInsetsDirectional.only(start: 13, end: 6),
-        tapTargetSize: MaterialTapTargetSize.padded,
-        visualDensity: VisualDensity.standard,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-        textStyle: theme.textTheme.labelLarge
-            ?.copyWith(fontSize: 13, fontWeight: FontWeight.w600),
-      ).copyWith(
-        side: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.focused)
-              ? BorderSide(color: foreground, width: 2)
-              : BorderSide(color: colors.controlBorder),
-        ),
+        foreground: Theme.of(context).colorScheme.onSurface,
+        border: colors.controlBorder,
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -243,4 +267,32 @@ class _StationFilter extends ConsumerWidget {
     if (picked == null || !context.mounted) return;
     ref.read(guideFilterProvider.notifier).select(picked.key);
   }
+}
+
+/// For an [OutlinedButton] that looks like a [FilterButton].
+ButtonStyle guideButtonStyle(
+  BuildContext context, {
+  required EdgeInsetsGeometry padding,
+  required Color foreground,
+  required Color border,
+  Color? background,
+}) {
+  final theme = Theme.of(context);
+  return OutlinedButton.styleFrom(
+    foregroundColor: foreground,
+    backgroundColor: background,
+    minimumSize: const Size(0, 36),
+    padding: padding,
+    tapTargetSize: MaterialTapTargetSize.padded,
+    visualDensity: VisualDensity.standard,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+    textStyle: theme.textTheme.labelLarge
+        ?.copyWith(fontSize: 13, fontWeight: FontWeight.w600),
+  ).copyWith(
+    side: WidgetStateProperty.resolveWith(
+      (states) => states.contains(WidgetState.focused)
+          ? BorderSide(color: theme.colorScheme.onSurface, width: 2)
+          : BorderSide(color: border),
+    ),
+  );
 }

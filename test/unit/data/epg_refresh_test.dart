@@ -366,10 +366,12 @@ void main() {
         });
 
     final coverage = await repository.getCoverage(at(13));
-    expect(coverage.stations.keys, ['one']);
-    expect(coverage.until, at(15));
-    final nothing = await repository.getCoverage(at(20));
-    expect(nothing.stations, isEmpty);
-    expect(nothing.until, isNull);
+    expect(coverage.keys, ['one']);
+    expect(coverage['one']!.until, at(15));
+    expect(
+        (await repository.getCoverage(at(11, 30)))
+            .map((station, guide) => MapEntry(station, guide.until)),
+        {'one': at(15), 'two': at(13)});
+    expect(await repository.getCoverage(at(20)), isEmpty);
   });
 }

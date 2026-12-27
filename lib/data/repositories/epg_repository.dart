@@ -20,10 +20,10 @@ typedef ProgressCallback = void Function(int current, int total, String phase);
 /// What a guide download has stored: how many programs, and for which channels.
 typedef EpgImport = ({int programs, Set<String> epgIds});
 
-/// The channels that have something in the guide, by guide id, and until when it
-/// goes. The number is the same for two channels if the times of all their
-/// programs are.
-typedef EpgCoverage = ({Map<String, int> stations, DateTime? until});
+/// The channels that have something in the guide, by guide id: when the last
+/// program is over, and a number that is the same for two channels if the times
+/// of all their programs are.
+typedef EpgCoverage = Map<String, ({int times, DateTime until})>;
 
 /// Repository for EPG data operations
 class EpgRepository {
@@ -326,8 +326,7 @@ class EpgRepository {
     };
   }
 
-  /// Which channels have a program that ends after [time], and when the last one
-  /// of all is over.
+  /// Which channels have a program that ends after [time].
   Future<EpgCoverage> getCoverage(DateTime time) => _db.computeWithDatabase(
         connect: AppDatabase.fromConnection,
         computation: _makeCoverageQuery(time),
@@ -351,14 +350,13 @@ class EpgRepository {
             ..groupBy([programs.channelId]))
           .get();
 
-      final stations = <String, int>{};
-      DateTime? last;
-      for (final row in rows) {
-        stations[row.read(programs.channelId)!] = row.read(times)!;
-        final end = row.read(until)!;
-        if (last == null || end.isAfter(last)) last = end;
-      }
-      return (stations: stations, until: last);
+      return {
+        for (final row in rows)
+          row.read(programs.channelId)!: (
+            times: row.read(times)!,
+            until: row.read(until)!,
+          ),
+      };
     };
   }
 }

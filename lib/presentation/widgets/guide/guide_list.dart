@@ -84,8 +84,9 @@ class _GuideListState extends ConsumerState<GuideList> {
     final stations = [...?byProgram[true], ...?byProgram[false]];
 
     return ListView.builder(
-      // Each filter has a position of its own.
-      key: PageStorageKey('guide list $filter'),
+      // Each filter of each playlist has a position of its own.
+      key: PageStorageKey(
+          'guide list ${stations.firstOrNull?.channel.playlistId} $filter'),
       itemExtent: _rowHeight(context),
       itemCount: stations.length,
       itemBuilder: (context, index) {

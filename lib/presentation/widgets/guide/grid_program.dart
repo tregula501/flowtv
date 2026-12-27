@@ -62,6 +62,7 @@ class GridProgram extends StatelessWidget {
       entry: entry,
       titleColor: phase == GridPhase.over ? colors.muted : foreground,
       detailColor: isOnNow ? colors.onSelected : colors.muted,
+      hasFocus: hasFocus,
       onShowDetails: hasButton ? onShowDetails : null,
       buttonFocus: infoButtonFocus,
     );
@@ -120,6 +121,7 @@ class _Texts extends StatelessWidget {
     required this.entry,
     required this.titleColor,
     required this.detailColor,
+    required this.hasFocus,
     required this.onShowDetails,
     required this.buttonFocus,
   });
@@ -135,6 +137,7 @@ class _Texts extends StatelessWidget {
   final GuideEntry entry;
   final Color titleColor;
   final Color detailColor;
+  final bool hasFocus;
 
   /// There is a button for it if this is set.
   final VoidCallback? onShowDetails;
@@ -216,12 +219,9 @@ class _Texts extends StatelessWidget {
           children: [
             Expanded(
               child: isCut
-                  ? Tooltip(
+                  ? _FullTexts(
                       message: '$title\n$time',
-                      // Screen readers have both already.
-                      excludeFromSemantics: true,
-                      waitDuration: const Duration(milliseconds: 500),
-                      triggerMode: TooltipTriggerMode.manual,
+                      hasFocus: hasFocus,
                       child: ExcludeSemantics(child: texts),
                     )
                   : ExcludeSemantics(child: texts),
@@ -243,4 +243,52 @@ class _Texts extends StatelessWidget {
       },
     );
   }
+}
+
+/// Texts that are cut, with all of them in a tooltip. The keyboard shows it right
+/// away: a program of a few minutes is only an empty box.
+class _FullTexts extends StatefulWidget {
+  const _FullTexts({
+    required this.message,
+    required this.hasFocus,
+    required this.child,
+  });
+
+  final String message;
+  final bool hasFocus;
+  final Widget child;
+
+  @override
+  State<_FullTexts> createState() => _FullTextsState();
+}
+
+class _FullTextsState extends State<_FullTexts> {
+  final _tooltip = GlobalKey<TooltipState>();
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.hasFocus) _show();
+  }
+
+  @override
+  void didUpdateWidget(_FullTexts oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.hasFocus && !oldWidget.hasFocus) _show();
+  }
+
+  void _show() => WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _tooltip.currentState?.ensureTooltipVisible(),
+      );
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+        key: _tooltip,
+        message: widget.message,
+        // Screen readers have it already.
+        excludeFromSemantics: true,
+        waitDuration: const Duration(milliseconds: 500),
+        triggerMode: TooltipTriggerMode.manual,
+        child: widget.child,
+      );
 }

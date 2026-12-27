@@ -28,7 +28,7 @@ class GridMetrics {
     final scaler = MediaQuery.textScalerOf(context);
     double growth(double fontSize) =>
         max(0, scaler.scale(fontSize) - fontSize) * cardLineHeight;
-    final stationWidth = width < 700 ? 96.0 : 188.0;
+    final stationWidth = stationWidthIn(width);
     return GridMetrics(
       origin: origin,
       stationWidth: stationWidth,
@@ -38,6 +38,9 @@ class GridMetrics {
       rowHeight: 64 + growth(14) + growth(12),
     );
   }
+
+  /// How wide the column of the stations is in a table that is [width] wide.
+  static double stationWidthIn(double width) => width < 700 ? 112 : 188;
 
   /// The place 0. The table goes on to the left of it.
   final DateTime origin;

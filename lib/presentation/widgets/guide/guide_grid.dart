@@ -60,7 +60,11 @@ class _TableState extends ConsumerState<_Table> {
   /// rows build up to three hours of it, and reading takes a moment.
   static const _ahead = Duration(hours: 4);
 
+  /// After how long in the background the table is at now again.
+  static const _longAway = Duration(hours: 1);
+
   late final GridPlace _place;
+  late final GuideStandNotifier _stand;
   late final GridMover _time;
   late final GridMover _rows;
 
@@ -75,9 +79,25 @@ class _TableState extends ConsumerState<_Table> {
   late GridMetrics _metrics;
   late ({DateTime from, DateTime to}) _span;
   late GuideWindow _window;
-  Map<String, List<GuideEntry>> _entries = const {};
+
+  /// Null while they are being read.
+  Map<String, List<GuideEntry>>? _entries;
 
   bool _isGoingToChosen = false;
+  bool _isTellingStand = false;
+
+  late final AppLifecycleListener _lifecycle;
+  DateTime? _hiddenAt;
+
+  final _pointersDown = <int>{};
+
+  /// From the corner of the first row that can be seen.
+  Offset? _mouse;
+  DateTime? _mouseMovedAt;
+
+  /// After this time a mouse on the table is only lying there: whoever has
+  /// clicked on a game is watching it.
+  static const _mouseRests = Duration(minutes: 3);
 
   // The keyboard has two places here, so that it does not take thousands of
   // presses of Tab to get out again: the stations and the programs. The arrow
@@ -104,18 +124,32 @@ class _TableState extends ConsumerState<_Table> {
     super.initState();
     _origin = _start = ref.read(guideSpanProvider).from;
     _place = ref.read(gridPlaceProvider);
-    final filter = ref.read(guideFilterProvider);
-    if (_place.filter != filter) _startAtTop(filter);
+    _stand = ref.read(guideStandProvider.notifier);
+    if (_place.filter != ref.read(guideFilterProvider) ||
+        _place.playlistId != _playlistIdOf(_stations)) {
+      _startAtTop();
+    }
 
-    _time = GridMover();
+    _time = GridMover(onStopped: () {
+      // It may not have got where it was going to.
+      if (mounted && _time.controller.hasClients) _keepPlace();
+    });
     _rows = GridMover(initial: _place.top);
     _time.controller.addListener(_onTimeMoved);
     _rows.controller.addListener(() => _place.top = _rows.controller.offset);
     _infoButtonFocus.addListener(() => setState(() {}));
+    _lifecycle = AppLifecycleListener(
+      onHide: () => _hiddenAt = ref.read(nowProvider),
+      onResume: _onResume,
+    );
   }
 
   @override
   void dispose() {
+    // Nobody may be told while widgets are taken away.
+    final stand = _stand;
+    scheduleMicrotask(() => stand.leave(this));
+    _lifecycle.dispose();
     _time.controller.dispose();
     _rows.controller.dispose();
     _stationFocus.dispose();
@@ -124,9 +158,26 @@ class _TableState extends ConsumerState<_Table> {
     super.dispose();
   }
 
-  void _startAtTop(String? filter) => _place
-    ..filter = filter
+  static int? _playlistIdOf(List<GuideStation> stations) =>
+      stations.firstOrNull?.channel.playlistId;
+
+  void _startAtTop() => _place
+    ..filter = ref.read(guideFilterProvider)
+    ..playlistId = _playlistIdOf(_stations)
     ..top = 0;
+
+  /// There are other stations now.
+  void _goToTop() {
+    _startAtTop();
+    _row = 0;
+    _program = null;
+    // After a refresh, that can happen in the middle of a frame.
+    scheduleMicrotask(() {
+      if (mounted && _rows.controller.hasClients) {
+        _rows.moveTo(0, isAnimated: false);
+      }
+    });
+  }
 
   /// Where the table stands for the chosen time.
   double _xOfChosen(GridMetrics metrics) {
@@ -139,11 +190,11 @@ class _TableState extends ConsumerState<_Table> {
 
   /// Where the user has left the table, unless another time was chosen since or
   /// all of that is over.
-  DateTime? _leftBefore() {
+  DateTime _firstLeft(GridMetrics metrics) {
     final GridPlace(:left, :chosen) = _place;
-    if (left == null || left.isBefore(_start)) return null;
     final isSame = chosen == ref.read(guideTimeProvider) || _isPassed(chosen);
-    return isSame ? left : null;
+    if (!isSame || left != null && left.isBefore(_start)) _place.left = null;
+    return _place.left ?? metrics.timeAt(_xOfChosen(metrics));
   }
 
   /// Whether the clock has caught up with the time that was [chosen]. It counts
@@ -157,17 +208,102 @@ class _TableState extends ConsumerState<_Table> {
     final position = _time.controller.position;
     final x = position.pixels;
     final left = _left = _metrics.timeAt(x);
+    _keepPlace();
+    // The guide has to be read further, or what is over is out of sight now.
+    final canGoOn = _start != _span.from && !left.isBefore(_span.from);
+    if (canGoOn || _windowAt(x) != _window) setState(() {});
+  }
+
+  /// Remembers where the table stands, or will stand in a moment.
+  void _keepPlace() {
+    final position = _time.controller.position;
     final chosen = clampDouble(
       _xOfChosen(_metrics),
       position.minScrollExtent,
       position.maxScrollExtent,
     );
+    // The clock may have gone on by a step on the way.
+    final isAtChosen = (_time.goal - chosen).abs() < 3;
     _place
-      ..left = (x - chosen).abs() < 1 ? null : left
+      ..left = isAtChosen ? null : _metrics.timeAt(_time.goal)
       ..chosen = ref.read(guideTimeProvider);
-    // The guide has to be read further, or what is over is out of sight now.
-    final canGoOn = _start != _span.from && !left.isBefore(_span.from);
-    if (canGoOn || _windowAt(x) != _window) setState(() {});
+    _tellStand();
+  }
+
+  /// Tells the buttons that move the table, after this frame.
+  void _tellStand() {
+    if (_isTellingStand) return;
+    _isTellingStand = true;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        _isTellingStand = false;
+        if (!mounted) return;
+        if (!_time.controller.hasClients) return _stand.leave(this);
+        final position = _time.controller.position;
+        _stand.report(this, (
+          isAtChosenTime: _place.left == null,
+          canGoEarlier: _time.goal > position.minScrollExtent + 1,
+          canGoLater: _time.goal < position.maxScrollExtent - 1,
+        ));
+      })
+      ..ensureVisualUpdate();
+  }
+
+  void _onResume() {
+    final hiddenAt = _hiddenAt;
+    if (hiddenAt == null) return;
+    _hiddenAt = null;
+    // The clock has stood still as well, and is set only just now.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final away = ref.read(nowProvider).difference(hiddenAt);
+      _followClock(wasLongAway: away >= _longAway);
+    });
+  }
+
+  /// Goes back to now before the current time gets out of sight, but only if the
+  /// user has not moved the table and is not doing anything with it.
+  ///
+  /// If the table [hasOtherWidth], everything moves anyway.
+  void _followClock({bool wasLongAway = false, bool hasOtherWidth = false}) {
+    if (!mounted ||
+        !_time.controller.hasClients ||
+        _place.left != null ||
+        ref.read(guideTimeProvider) != null ||
+        !hasOtherWidth && _isInUse) {
+      return;
+    }
+    final now = _metrics.xOf(ref.read(nowProvider)) - _time.goal;
+    if (wasLongAway || now > _metrics.timeWidth - _metrics.hourWidth / 2) {
+      _moveTime(_xOfChosen(_metrics), isAnimated: !hasOtherWidth);
+    }
+  }
+
+  bool get _isInUse =>
+      _pointersDown.isNotEmpty ||
+      _showsProgramFocus ||
+      _infoButtonFocus.hasFocus ||
+      _isMouseOnProgram ||
+      _time.controller.position.isScrollingNotifier.value ||
+      _rows.controller.position.isScrollingNotifier.value;
+
+  void _onMouse(PointerEvent event) {
+    // Some touch screens pass for a mouse, which has never been there before it
+    // is pressed and never leaves.
+    if (event.down) return;
+    _mouse = event.localPosition;
+    _mouseMovedAt = ref.read(nowProvider);
+  }
+
+  bool get _isMouseOnProgram {
+    final mouse = _mouse;
+    if (mouse == null || mouse.dx < _metrics.stationWidth) return false;
+    final rests = ref.read(nowProvider).difference(_mouseMovedAt!);
+    if (rests >= _mouseRests) return false;
+    final row = (_rows.controller.offset + mouse.dy) ~/ _metrics.rowHeight;
+    final time = _metrics
+        .timeAt(_time.controller.offset + mouse.dx - _metrics.stationWidth);
+    return _entriesIn(row).any((entry) => entry.isOnAt(time));
   }
 
   /// Which part of the guide to read when [left] is the left edge.
@@ -203,7 +339,7 @@ class _TableState extends ConsumerState<_Table> {
       if (_time.controller.hasClients) {
         _moveTime(_xOfChosen(_metrics));
       } else {
-        setState(() => _left = null);
+        setState(() => _left = _place.left = null);
       }
     });
   }
@@ -222,7 +358,14 @@ class _TableState extends ConsumerState<_Table> {
     if (distance.abs() > 2 * width) {
       position.jumpTo(position.pixels + distance - distance.sign * width);
     }
-    _time.moveTo(x, isAnimated: isAnimated && !context.reduceMotion);
+    // Below another page nothing is animated. It would only start when the user
+    // comes back, and go to where now was at the time.
+    final isInFront = TickerMode.getValuesNotifier(context).value.enabled;
+    _time.moveTo(
+      x,
+      isAnimated: isAnimated && isInFront && !context.reduceMotion,
+    );
+    _keepPlace();
   }
 
   void _moveRows(double y, {bool isAnimated = true}) =>
@@ -240,10 +383,13 @@ class _TableState extends ConsumerState<_Table> {
   /// something else is now.
   void _keepGoal(GridMetrics before, GridMetrics metrics) {
     if (!_time.isMoving) return;
-    final goal = before.timeAt(_time.goal);
+    final goal = _place.left == null ? null : before.timeAt(_time.goal);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _time.controller.hasClients) {
-        _time.moveTo(metrics.xOf(goal), isAnimated: false);
+        _time.moveTo(
+          goal == null ? _xOfChosen(metrics) : metrics.xOf(goal),
+          isAnimated: false,
+        );
       }
     });
   }
@@ -258,16 +404,14 @@ class _TableState extends ConsumerState<_Table> {
       guideStepProvider,
       (before, step) => _step((step - (before ?? step)).sign),
     );
-    ref.listen(guideFilterProvider, (_, filter) {
-      _startAtTop(filter);
-      _row = 0;
-      _program = null;
-      // After a refresh, the filter can change in the middle of a frame.
-      scheduleMicrotask(() {
-        if (mounted && _rows.controller.hasClients) {
-          _rows.moveTo(0, isAnimated: false);
-        }
-      });
+    ref.listen(guideFilterProvider, (_, _) => _goToTop());
+    ref.listen(visibleStationsProvider.select(_playlistIdOf), (_, playlistId) {
+      // There are none for a moment when the playlist changes.
+      if (playlistId != null && playlistId != _place.playlistId) _goToTop();
+    });
+    ref.listen(nowProvider, (_, _) {
+      // The end of the guide may move on with it.
+      WidgetsBinding.instance.addPostFrameCallback((_) => _followClock());
     });
 
     final span = _span = ref.watch(guideSpanProvider);
@@ -277,12 +421,18 @@ class _TableState extends ConsumerState<_Table> {
     if (_left != null && _metrics.hourWidth != metrics.hourWidth) {
       _keepGoal(_metrics, metrics);
     }
+    if (_left != null && _metrics.timeWidth != metrics.timeWidth) {
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _followClock(hasOtherWidth: true));
+    }
     _metrics = metrics;
 
-    final left = _left ??= _leftBefore() ?? metrics.timeAt(_xOfChosen(metrics));
+    final left = _left ??= _firstLeft(metrics);
     // It moves on every half hour. That must not push away what the user is
     // looking at, so until then the table goes back to where it did.
     if (!left.isBefore(span.from)) _start = span.from;
+
+    _tellStand();
 
     _window = _windowAt(_leftEdge());
     final programs = ref.watch(guideProgramsProvider(_window));
@@ -292,12 +442,16 @@ class _TableState extends ConsumerState<_Table> {
         onRetry: () => readGuideAgain(ref),
       );
     }
-    _entries = programs.value ?? _entries;
+    _entries = programs.value;
+    // There was nothing in sight for the keyboard until now.
+    if (_program == null && _programFocus.hasFocus) {
+      _program = _entryInSight(_row)?.start;
+    }
 
     // [GridDrag] does the dragging.
     final behavior = ScrollConfiguration.of(context)
         .copyWith(dragDevices: const <PointerDeviceKind>{});
-    return GridDrag(
+    final table = GridDrag(
       horizontal: _time.controller,
       vertical: _rows.controller,
       child: ScrollConfiguration(
@@ -323,32 +477,39 @@ class _TableState extends ConsumerState<_Table> {
                 children: [
                   GridHeader(table: table),
                   Expanded(
-                    child: Stack(
-                      children: [
-                        Positioned.fill(child: _buildFocusAreas()),
-                        Positioned.fill(
-                          left: metrics.stationWidth,
-                          child: _NowLine(table),
-                        ),
-                        ScrollConfiguration(
-                          behavior: behavior,
-                          child: ListView.builder(
-                            controller: _rows.controller,
-                            padding: EdgeInsets.zero,
-                            itemExtent: metrics.rowHeight,
-                            itemCount: stations.length,
-                            itemBuilder: (_, index) => GridRow(
-                              key: ValueKey(stations[index].guideId),
-                              table: table,
-                              shift: index % 4 / 4,
-                              station: stations[index],
-                              entries: _entries[stations[index].guideId] ??
-                                  const <GuideEntry>[],
-                              focus: _focusIn(index),
+                    child: MouseRegion(
+                      opaque: false,
+                      onEnter: _onMouse,
+                      onHover: _onMouse,
+                      onExit: (_) => _mouse = null,
+                      child: Stack(
+                        children: [
+                          Positioned.fill(child: _buildFocusAreas()),
+                          Positioned.fill(
+                            left: metrics.stationWidth,
+                            child: _NowLine(table),
+                          ),
+                          ScrollConfiguration(
+                            behavior: behavior,
+                            child: ListView.builder(
+                              controller: _rows.controller,
+                              padding: EdgeInsets.zero,
+                              itemExtent: metrics.rowHeight,
+                              itemCount: stations.length,
+                              itemBuilder: (_, index) => GridRow(
+                                key: ValueKey(stations[index].guideId),
+                                table: table,
+                                shift: index % 4 / 4,
+                                station: stations[index],
+                                entries: _entries == null
+                                    ? null
+                                    : _entriesOf(stations[index]),
+                                focus: _focusIn(index),
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -357,6 +518,14 @@ class _TableState extends ConsumerState<_Table> {
           },
         ),
       ),
+    );
+    return Listener(
+      onPointerDown: (event) => _pointersDown.add(event.pointer),
+      onPointerUp: (event) => _pointersDown.remove(event.pointer),
+      onPointerCancel: (event) => _pointersDown.remove(event.pointer),
+      // The wheel moves the program away from its tooltip.
+      onPointerSignal: (_) => Tooltip.dismissAllToolTips(),
+      child: table,
     );
   }
 
@@ -436,12 +605,14 @@ class _TableState extends ConsumerState<_Table> {
 
   List<GuideStation> get _stations => ref.read(visibleStationsProvider);
 
+  List<GuideEntry> _entriesOf(GuideStation station) =>
+      _entries?[station.guideId] ?? const [];
+
   /// The programs of a row that can be scrolled to, as far as they are loaded.
   List<GuideEntry> _entriesIn(int row) => [
-        for (final entry
-            in _entries[_stations.elementAtOrNull(row)?.guideId] ??
-                const <GuideEntry>[])
-          if (entry.end.isAfter(_start)) entry,
+        if (_stations.elementAtOrNull(row) case final station?)
+          for (final entry in _entriesOf(station))
+            if (entry.end.isAfter(_start)) entry,
       ];
 
   /// The program of [row] at [_column], or the one next to it. None if there is
@@ -489,10 +660,12 @@ class _TableState extends ConsumerState<_Table> {
     if (focused != null && _inSight(focused) > 0) return;
     final now = ref.read(nowProvider);
     _column = _isInSight(now) ? now : _metrics.timeAt(_time.goal);
-    while (_entryInSight(_row) == null && _row < last) {
-      _row++;
+    var row = _row;
+    while (_entryInSight(row) == null && row < last) {
+      row++;
     }
-    _program = _entryInSight(_row)?.start;
+    _program = _entryInSight(row)?.start;
+    if (_program != null) _row = row;
   }
 
   bool _isInSight(DateTime time) {
@@ -587,15 +760,26 @@ class _TableState extends ConsumerState<_Table> {
     return true;
   }
 
+  /// The program after the one the keyboard is on, or before it. If it is on none
+  /// because nothing was in sight, the first one in that direction.
+  GuideEntry? _neighbor(int step) {
+    final entries = _entriesIn(_row);
+    if (_focused case final focused?) {
+      final next = entries.indexOf(focused) + step;
+      return next < 0 ? null : entries.elementAtOrNull(next);
+    }
+    final edge = _metrics.timeAt(_time.goal);
+    return _entryInSight(_row) ??
+        (step < 0
+            ? entries.lastWhereOrNull((entry) => entry.start.isBefore(edge))
+            : entries.firstWhereOrNull((entry) => entry.start.isAfter(edge)));
+  }
+
   /// To the next program, or the one before. There is always something to do: if
   /// no program is known there, the table moves on, and the stations are at its
   /// left end.
   bool _goAcross(int step, {required bool isAnimated}) {
-    final entries = _entriesIn(_row);
-    final focused = _focused;
-    final next = focused == null ? -1 : entries.indexOf(focused) + step;
-    if (next >= 0 && next < entries.length) {
-      final entry = entries[next];
+    if (_neighbor(step) case final entry?) {
       _bringIntoSight(entry, isAnimated: isAnimated);
       setState(() {
         _program = entry.start;
