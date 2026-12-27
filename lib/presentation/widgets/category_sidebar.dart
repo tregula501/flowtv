@@ -142,11 +142,20 @@ class CategorySidebar extends ConsumerWidget {
           },
         );
 
-    Widget screen(String label, IconData icon, Widget page) => _SidebarRow(
+    Widget screen(
+      String label,
+      IconData icon,
+      Widget page, {
+      bool closesWithEsc = false,
+    }) =>
+        _SidebarRow(
           label: label,
           icon: icon,
           isNarrow: isNarrow,
-          onTap: () => Navigator.push(context, fadeThroughRoute<void>(page)),
+          onTap: () => Navigator.push(
+            context,
+            fadeThroughRoute<void>(page, barrierDismissible: closesWithEsc),
+          ),
         );
 
     final top = [
@@ -196,7 +205,12 @@ class CategorySidebar extends ConsumerWidget {
             ),
             const Divider(height: 1),
             screen(l10n.multiView, Icons.window_outlined, const MultiViewScreen()),
-            screen(l10n.settings, Icons.settings_outlined, const SettingsScreen()),
+            screen(
+              l10n.settings,
+              Icons.settings_outlined,
+              const SettingsScreen(),
+              closesWithEsc: true,
+            ),
           ],
         ),
       ),

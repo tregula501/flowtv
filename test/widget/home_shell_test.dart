@@ -458,6 +458,30 @@ void main() {
       expect(find.byType(TodayView), findsOneWidget);
     });
 
+    testWidgets('Esc closes the settings, but a dialog in them first',
+        (tester) async {
+      useTestDatabase();
+      await _pump(tester, const HomeScreen());
+      await tester.tap(_inSidebar('Settings'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      showDialog<void>(
+        context: tester.element(find.byType(SettingsScreen)),
+        builder: (_) => const AlertDialog(title: Text('Sure?')),
+      ).ignore();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+
+      await _press(tester, LogicalKeyboardKey.escape);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Sure?'), findsNothing);
+      expect(find.byType(SettingsScreen), findsOneWidget);
+      await _press(tester, LogicalKeyboardKey.escape);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(SettingsScreen), findsNothing);
+      expect(find.byType(TodayView), findsOneWidget);
+    });
+
     testWidgets('puts the names under the icons where room is short',
         (tester) async {
       final semantics = tester.ensureSemantics();
