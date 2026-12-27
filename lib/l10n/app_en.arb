@@ -111,6 +111,7 @@
   "closePlayer": "Close player",
   "prebuffering": "Prebuffering...",
   "reconnecting": "Reconnecting...",
+  "waitingForConnection": "All connections of your provider are in use. Waiting for a free one...",
   "retryAttempt": "Attempt {current} of {max}",
   "@retryAttempt": {
     "placeholders": {

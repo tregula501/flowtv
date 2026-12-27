@@ -15,6 +15,8 @@ void main() {
   final a = testChannel(1);
   final b = testChannel(2);
 
+  late FakeGate gate;
+
   void run(
     void Function(FakeAsync async, PlayerControllerNotifier controller,
             FakePlayer player, PlayerState Function() state)
@@ -23,7 +25,8 @@ void main() {
   }) {
     fakeAsync((async) {
       final players = FakePlayers();
-      final container = ProviderContainer(overrides: [players.override]);
+      final container = ProviderContainer(overrides: players.overrides);
+      gate = players.gate;
       container.listen(playerControllerProvider, (_, _) {});
       prepare?.call(container);
       final controller = container.read(playerControllerProvider.notifier);
@@ -44,6 +47,96 @@ void main() {
       async.elapse(const Duration(seconds: 8));
       expect(player.isAudible, isTrue);
       expect(state().error, isNull);
+    });
+  });
+
+  group('when all connections are in use', () {
+    test('closes its own before it asks, and opens when one is free', () {
+      run((async, controller, player, state) {
+        controller.playChannel(a);
+        async.elapse(const Duration(seconds: 6));
+        gate.isBusy = true;
+        controller.playChannel(b);
+        async.elapse(const Duration(seconds: 8));
+        expect(gate.asked, [(channel: '1', open: 0), (channel: '2', open: 0)]);
+        expect(player.opened, ['1']);
+        expect(state().isWaitingForConnection, isTrue);
+        expect(state().isBuffering, isTrue);
+        expect(state().error, isNull, reason: 'nobody has failed yet');
+
+        gate.isBusy = false;
+        async.elapse(const Duration(seconds: 2));
+        expect(player.opened, ['1', '2']);
+        expect(player.isAudible, isTrue);
+        expect(state().isWaitingForConnection, isFalse);
+        expect(state().isOpening, isFalse);
+      });
+    });
+
+    test('only the last of several channels is opened', () {
+      run((async, controller, player, state) {
+        gate.isBusy = true;
+        for (final channel in [a, b, a, b]) {
+          controller.playChannel(channel);
+          async.elapse(const Duration(milliseconds: 300));
+        }
+        gate.isBusy = false;
+        async.elapse(const Duration(seconds: 6));
+        expect(player.opened, ['2']);
+      });
+    });
+
+    test('closing the player ends the wait', () {
+      run((async, controller, player, state) {
+        gate.isBusy = true;
+        controller.playChannel(a);
+        async.elapse(const Duration(seconds: 1));
+        controller.stop();
+        gate.isBusy = false;
+        async.elapse(const Duration(seconds: 6));
+        expect(player.opened, isEmpty);
+        expect(state().isActive, isFalse);
+        expect(state().isWaitingForConnection, isFalse);
+        expect(state().isBuffering, isFalse);
+      });
+    });
+
+    test('pausing, or leaving the app, means it does not start later', () {
+      run((async, controller, player, state) {
+        gate.isBusy = true;
+        controller.playChannel(a);
+        async.elapse(const Duration(seconds: 1));
+        expect(state().isActive, isTrue, reason: 'or the app would not pause');
+        controller.playPause();
+        async.elapse(const Duration(seconds: 1));
+        expect(state().isActive, isFalse);
+        gate.isBusy = false;
+        async.elapse(const Duration(seconds: 6));
+        expect(player.opened, isEmpty);
+        expect(state().isBuffering, isFalse);
+
+        controller.playPause();
+        async.elapse(const Duration(seconds: 6));
+        expect(player.opened, ['1']);
+        expect(player.isAudible, isTrue);
+      });
+    });
+
+    test('a reconnect waits too, without using up its attempts', () {
+      run((async, controller, player, state) {
+        controller.playChannel(a);
+        async.elapse(const Duration(seconds: 12));
+        gate.isBusy = true;
+        player.drop();
+        async.elapse(const Duration(seconds: 9));
+        expect(player.opened, ['1']);
+        expect(state().isReconnecting, isTrue);
+        gate.isBusy = false;
+        async.elapse(const Duration(seconds: 3));
+        expect(player.opened, ['1', '1']);
+        expect(player.isAudible, isTrue);
+        expect(state().isReconnecting, isFalse);
+      });
     });
   });
 

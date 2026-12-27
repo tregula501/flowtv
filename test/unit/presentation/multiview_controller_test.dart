@@ -15,7 +15,7 @@ void main() {
 
   setUp(() {
     players = FakePlayers();
-    container = ProviderContainer(overrides: [players.override]);
+    container = ProviderContainer(overrides: players.overrides);
     controller = container.read(multiViewControllerProvider.notifier);
   });
 
@@ -47,6 +47,42 @@ void main() {
     await controller.setChannelInSlot(1, testChannel(2));
     expect(players.created.first.disposed, isTrue);
     expect(volumes().last, 0);
+  });
+
+  test('another channel in a tile waits for the connection of the first',
+      () async {
+    await controller.setChannelInSlot(0, testChannel(1));
+    players.gate.isBusy = true;
+    final change = controller.setChannelInSlot(0, testChannel(2));
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(players.gate.asked.last, (channel: '2', open: 0));
+    expect(players.created.single.opened, ['1']);
+    players.gate.isBusy = false;
+    await change;
+    expect(players.created.single.opened, ['1', '2']);
+  });
+
+  test('only the last channel chosen for a waiting tile is opened', () async {
+    players.gate.isBusy = true;
+    final changes = [
+      for (final id in [1, 2, 3]) controller.setChannelInSlot(0, testChannel(id)),
+    ];
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    players.gate.isBusy = false;
+    await Future.wait(changes);
+    expect(players.created.single.opened, ['3']);
+    expect(state().slots[0].channel!.id, 3);
+  });
+
+  test('a tile that is cleared while waiting stays empty', () async {
+    players.gate.isBusy = true;
+    final adding = controller.setChannelInSlot(0, testChannel(1));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await controller.clearSlot(0);
+    players.gate.isBusy = false;
+    await adding;
+    expect(players.created.single.opened, isEmpty);
+    expect(state().slots[0].error, isNull);
   });
 
   test('disabling releases every player and resets the audio slot', () async {

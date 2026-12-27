@@ -10,6 +10,7 @@ import '../../../core/themes/motion.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../providers/channel_provider.dart';
 import '../../providers/player_provider.dart';
+import '../../widgets/buffering_indicator.dart';
 import '../../widgets/video_player_controls.dart';
 
 class FullscreenPlayerScreen extends ConsumerStatefulWidget {
@@ -197,7 +198,7 @@ class _FullscreenPlayerScreenState
     } else if (isBuffering) {
       statusOverlay = const Center(
         key: ValueKey('buffer'),
-        child: CircularProgressIndicator(color: Colors.white),
+        child: BufferingIndicator(),
       );
     } else {
       statusOverlay = const SizedBox.shrink(key: ValueKey('none'));

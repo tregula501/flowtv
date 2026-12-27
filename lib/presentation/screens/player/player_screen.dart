@@ -10,6 +10,7 @@ import '../../../domain/services/cast_types.dart';
 import '../../providers/cast_provider.dart';
 import '../../providers/channel_provider.dart';
 import '../../providers/player_provider.dart';
+import '../../widgets/buffering_indicator.dart';
 import '../../widgets/cast_device_sheet.dart';
 import '../../widgets/cast_overlay.dart';
 import '../../widgets/video_player_controls.dart';
@@ -292,9 +293,7 @@ class PlayerScreen extends ConsumerWidget {
                 } else if (isBuffering) {
                   statusOverlay = const Center(
                     key: ValueKey('buffer'),
-                    child: CircularProgressIndicator(
-                      color: Colors.white,
-                    ),
+                    child: BufferingIndicator(),
                   );
                 } else {
                   statusOverlay = const SizedBox.shrink(key: ValueKey('none'));

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flowtv/data/datasources/local/drift/app_database.dart';
+import 'package:flowtv/domain/services/connection_gate.dart';
 import 'package:flowtv/presentation/providers/player_provider.dart'
     show playerFactoryProvider;
 import 'package:flutter/foundation.dart';
@@ -233,19 +234,51 @@ class FakeVideoController extends Fake implements VideoController {
   final rect = ValueNotifier<Rect?>(null);
 }
 
+/// A provider that has connections to spare unless [isBusy].
+class FakeGate extends Fake implements ConnectionGate {
+  bool isBusy = false;
+
+  /// The channels it was asked about, with the number of open streams then.
+  final List<({String channel, int open})> asked = [];
+
+  int Function() countOpen = () => 0;
+
+  @override
+  Future<void> wait(
+    String url, {
+    required bool Function() isCancelled,
+    void Function()? onBusy,
+  }) async {
+    asked.add((channel: url.split('/').last, open: countOpen()));
+    if (isBusy) onBusy?.call();
+    while (isBusy && !isCancelled()) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
+}
+
 /// Hands out [FakePlayer]s instead of native players and remembers them.
 class FakePlayers {
+  FakePlayers() {
+    gate.countOpen =
+        () => created.where((p) => !p.disposed && p.current != null).length;
+  }
+
+  final gate = FakeGate();
   final List<FakePlayer> created = [];
   final Set<String> alive = {};
   Duration disposeDelay = Duration.zero;
 
-  late final override = playerFactoryProvider.overrideWithValue((_) {
-    final player = FakePlayer()
-      ..alive.addAll(alive)
-      ..disposeDelay = disposeDelay;
-    created.add(player);
-    return (player, FakeVideoController(player));
-  });
+  late final overrides = [
+    playerFactoryProvider.overrideWithValue((_) {
+      final player = FakePlayer()
+        ..alive.addAll(alive)
+        ..disposeDelay = disposeDelay;
+      created.add(player);
+      return (player, FakeVideoController(player));
+    }),
+    connectionGateProvider.overrideWithValue(gate),
+  ];
 }
 
 /// Answers the wakelock plugin, which has no implementation in tests.
