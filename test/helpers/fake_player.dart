@@ -41,6 +41,9 @@ class FakePlayer extends Fake implements Player {
   /// How long tearing the player down takes.
   Duration disposeDelay = Duration.zero;
 
+  /// How long closing a stream takes.
+  Duration stopDelay = Duration.zero;
+
   /// The position each stream was opened at.
   final List<Duration> startedAt = [];
 
@@ -182,6 +185,7 @@ class FakePlayer extends Fake implements Player {
   Future<void> stop() async {
     _checkAlive();
     calls.add('stop');
+    if (stopDelay > Duration.zero) await Future<void>.delayed(stopDelay);
     _reset();
   }
 

@@ -13,6 +13,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../helpers/fake_player.dart';
+
 Channel _channel(int id) => Channel(
       id: id,
       playlistId: 1,
@@ -124,6 +126,8 @@ void main() {
     fakeAsync((async) {
       log = [];
       final container = ProviderContainer(overrides: [
+        // For the tiles of multi-view.
+        ...FakePlayers().overrides,
         playerControllerProvider.overrideWith(_FakePlayer.new),
         castControllerProvider.overrideWith(_FakeCast.new),
         channelManagerProvider.overrideWithValue(_FakeChannels()),

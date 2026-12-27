@@ -277,6 +277,9 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
   /// back.
   ({Channel channel, bool wasPlaying, Duration filmPosition})? _interrupted;
 
+  /// How often multi-view was opened.
+  int _visit = 0;
+
   /// Open multi-view.
   ///
   /// The main player has to go: it would keep sounding underneath, with no
@@ -285,8 +288,10 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
     state = state.copyWith(isEnabled: true);
     AppLogger.info('Multi-view enabled');
 
-    // A TV that has gone away may still be served.
-    unawaited(ref.read(castControllerProvider.notifier).releaseStream());
+    final closing = [
+      // A TV that has gone away may still be served.
+      ref.read(castControllerProvider.notifier).releaseStream(),
+    ];
 
     final mainPlayer = ref.read(playerControllerProvider.notifier);
     final channel = mainPlayer.currentChannel;
@@ -296,8 +301,34 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
         wasPlaying: mainPlayer.isPlaybackWanted,
         filmPosition: mainPlayer.filmPosition,
       );
-      mainPlayer.stop();
+      closing.add(mainPlayer.stop());
     }
+    unawaited(_goOnInFirstSlot(Future.wait(closing)));
+  }
+
+  /// Show what was interrupted in the first slot, once nothing holds a
+  /// connection any more. Leaving gives it back to the main player.
+  Future<void> _goOnInFirstSlot(Future<void> closing) async {
+    final visit = ++_visit;
+    await closing;
+    // Coming straight back, the tiles of the last visit may still be there.
+    await _disposing;
+
+    final interrupted = _interrupted;
+    if (visit != _visit ||
+        !state.isEnabled ||
+        state.slots[0].channel != null ||
+        interrupted == null ||
+        !interrupted.wasPlaying ||
+        interrupted.channel.isVod) {
+      return;
+    }
+    // As in [leave]: it may be on the TV, or have been closed.
+    if (ref.read(castControllerProvider).isConnected ||
+        ref.read(currentChannelProvider)?.id != interrupted.channel.id) {
+      return;
+    }
+    await setChannelInSlot(0, interrupted.channel);
   }
 
   /// Have [channel] take over the main player again once multi-view is closed.
