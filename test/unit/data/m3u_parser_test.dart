@@ -41,6 +41,49 @@ http://example.com/stream3.m3u8''';
         expect(result.channels[2].name, 'Channel 3');
       });
 
+      group('names that contain commas', () {
+        Future<String> nameOf(String extInf) async {
+          final result = await parser
+              .parseContent('#EXTM3U\n$extInf\nhttp://example.com/1.ts');
+          return result.channels.single.name;
+        }
+
+        test('are kept whole', () async {
+          expect(
+            await nameOf('#EXTINF:-1 tvg-id="" group-title="NCAAF",'
+                'CFB 02: TEAM A @ TEAM B • ESPN • DEC 26, 2:00 PM ET'),
+            'CFB 02: TEAM A @ TEAM B • ESPN • DEC 26, 2:00 PM ET',
+          );
+          expect(
+            await nameOf('#EXTINF:-1,Home vs. Away | Sunday, 27 December, 19:00'),
+            'Home vs. Away | Sunday, 27 December, 19:00',
+          );
+        });
+
+        test('do not start inside an attribute', () async {
+          expect(
+            await nameOf('#EXTINF:-1 tvg-name="A, B" group-title="C, D",A, B'),
+            'A, B',
+          );
+          expect(
+            await nameOf("#EXTINF:-1 group-title='News, World',One, Two"),
+            'One, Two',
+          );
+        });
+
+        test('survive quotes in the wrong place', () async {
+          expect(
+            await nameOf('#EXTINF:-1 tvg-name="The "Best", of" tvg-id="x",Name'),
+            isNotEmpty,
+          );
+          expect(await nameOf('#EXTINF:-1 tvg-name="Open,Name'), 'Name');
+          expect(await nameOf("#EXTINF:-1,Rock 'n' Roll, Live"),
+              "Rock 'n' Roll, Live");
+          expect(await nameOf('#EXTINF:-1,The "Big" Game, Part 2'),
+              'The "Big" Game, Part 2');
+        });
+      });
+
       test('should parse tvg-logo attribute', () async {
         const content = '''#EXTM3U
 #EXTINF:-1 tvg-logo="http://example.com/logo.png",Test Channel

@@ -50,6 +50,8 @@ class CastService implements ICastService {
   @override
   Future<bool> castMedia(CastMediaInfo media) async => false;
   @override
+  Future<void> releaseStream() async {}
+  @override
   Future<void> play() async {}
   @override
   Future<void> pause() async {}
@@ -119,6 +121,9 @@ class _MobileCastService extends CastService {
   Future<bool> castMedia(CastMediaInfo media) => _service.castMedia(media);
 
   @override
+  Future<void> releaseStream() => _service.releaseStream();
+
+  @override
   Future<void> play() => _service.play();
 
   @override
@@ -170,6 +175,9 @@ class _DesktopCastService extends CastService {
 
   @override
   Future<bool> castMedia(CastMediaInfo media) => _service.castMedia(media);
+
+  @override
+  Future<void> releaseStream() => _service.releaseStream();
 
   @override
   Future<void> play() => _service.play();

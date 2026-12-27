@@ -9,29 +9,42 @@ import '../../domain/services/cast_service.dart';
 class CastState {
   final bool isSupported;
   final bool isDiscovering;
+
+  /// Whether a channel is on its way to the TV but not there yet.
+  final bool isPreparing;
   final List<CastDeviceInfo> devices;
   final CastSessionState sessionState;
 
   const CastState({
     this.isSupported = false,
     this.isDiscovering = false,
+    this.isPreparing = false,
     this.devices = const [],
     this.sessionState = const CastSessionState(),
   });
 
   bool get isConnected => sessionState.isConnected;
   CastDeviceInfo? get connectedDevice => sessionState.connectedDevice;
-  CastPlaybackState get playbackState => sessionState.playbackState;
+  CastPlaybackState get playbackState =>
+      isPreparing ? CastPlaybackState.loading : sessionState.playbackState;
+  CastFailure? get failure => isPreparing ? null : sessionState.failure;
+
+  /// Whether the TV is, or should be, playing. The player then shows the state
+  /// of the cast in place of the video.
+  bool get isCasting =>
+      isConnected && (playbackState != CastPlaybackState.idle || failure != null);
 
   CastState copyWith({
     bool? isSupported,
     bool? isDiscovering,
+    bool? isPreparing,
     List<CastDeviceInfo>? devices,
     CastSessionState? sessionState,
   }) {
     return CastState(
       isSupported: isSupported ?? this.isSupported,
       isDiscovering: isDiscovering ?? this.isDiscovering,
+      isPreparing: isPreparing ?? this.isPreparing,
       devices: devices ?? this.devices,
       sessionState: sessionState ?? this.sessionState,
     );
@@ -103,6 +116,19 @@ class CastControllerNotifier extends Notifier<CastState> {
   Future<void> disconnect() async {
     if (!state.isSupported) return;
     await CastService.instance.disconnect();
+  }
+
+  /// Announce that a channel is about to be cast.
+  void setPreparing(bool preparing) {
+    if (state.isPreparing != preparing) {
+      state = state.copyWith(isPreparing: preparing);
+    }
+  }
+
+  /// Stop serving a TV that has gone away. Does nothing while connected.
+  Future<void> releaseStream() async {
+    if (!state.isSupported) return;
+    await CastService.instance.releaseStream();
   }
 
   /// Cast media to connected device

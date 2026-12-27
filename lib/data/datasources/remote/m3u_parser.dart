@@ -231,8 +231,7 @@ class M3uParser {
   static Map<String, dynamic> _parseExtInf(String line) {
     final result = <String, dynamic>{};
 
-    // Extract name (after last comma)
-    final commaIndex = line.lastIndexOf(',');
+    final commaIndex = _nameSeparator(line);
     if (commaIndex != -1 && commaIndex < line.length - 1) {
       result['name'] = line.substring(commaIndex + 1).trim();
     }
@@ -253,6 +252,27 @@ class M3uParser {
     }
 
     return result;
+  }
+
+  /// Where the name of the channel starts: behind the first comma that is not
+  /// inside an attribute. The name can hold commas of its own, as in
+  /// "Team A vs Team B, 7:00 PM ET".
+  static int _nameSeparator(String line) {
+    String? quote; // the one that has to close the attribute
+    for (var i = 0; i < line.length; i++) {
+      final char = line[i];
+      if (quote == null) {
+        if (char == ',') return i;
+        final opens = (char == '"' || char == "'") && i > 0 && line[i - 1] == '=';
+        if (opens) quote = char;
+      } else if (char == quote) {
+        // A value may contain quotes. Only the last one is followed by this.
+        final next = i + 1 < line.length ? line[i + 1] : ' ';
+        if (next == ' ' || next == ',') quote = null;
+      }
+    }
+    // A quote is missing its partner.
+    return line.lastIndexOf(',');
   }
 
   /// Extract attribute value from M3U line

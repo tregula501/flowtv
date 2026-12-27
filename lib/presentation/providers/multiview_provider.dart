@@ -8,6 +8,8 @@ import '../../data/datasources/local/drift/app_database.dart' show Channel;
 import '../../core/utils/logger.dart';
 import '../../core/utils/mpv_buffer_config.dart';
 import '../../core/models/buffer_size.dart';
+import '../../domain/services/connection_gate.dart';
+import 'cast_provider.dart';
 import 'channel_provider.dart';
 import 'player_provider.dart'
     show
@@ -105,7 +107,7 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
   @override
   MultiViewState build() {
     // Clean up from any prior build() call (Notifier.build() re-runs on invalidation)
-    _disposeAllPlayers();
+    disposeAllPlayers();
 
     // Initialize slots with null players (lazy initialization)
     final slots = <MultiViewSlot>[];
@@ -118,7 +120,7 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
 
     // Register disposal callback
     ref.onDispose(() {
-      _disposeAllPlayers();
+      disposeAllPlayers();
     });
 
     return MultiViewState(slots: slots, activeAudioSlot: 0);
@@ -158,8 +160,12 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
     }
   }
 
-  /// Dispose all active players and cancel all subscriptions
-  Future<void> _disposeAllPlayers() async {
+  /// Players that are still being torn down.
+  Future<void> _disposing = Future.value();
+
+  /// Dispose all active players and cancel all subscriptions. Also waits for
+  /// those that were on their way out already.
+  Future<void> disposeAllPlayers() {
     // Detach everything first: a slot may get a new player while the old ones
     // are still being torn down.
     final players = _players.values.toList();
@@ -169,8 +175,15 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
     }
     _slotSubscriptions.clear();
 
-    // One at a time: tearing down several players at once can crash media_kit
-    // on Windows.
+    return _disposing = _disposeOneByOne(players, after: _disposing);
+  }
+
+  /// Tearing down several players at once can crash media_kit on Windows.
+  static Future<void> _disposeOneByOne(
+    List<Player> players, {
+    required Future<void> after,
+  }) async {
+    await after;
     for (final player in players) {
       try {
         await player.dispose();
@@ -272,6 +285,9 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
     state = state.copyWith(isEnabled: true);
     AppLogger.info('Multi-view enabled');
 
+    // A TV that has gone away may still be served.
+    unawaited(ref.read(castControllerProvider.notifier).releaseStream());
+
     final mainPlayer = ref.read(playerControllerProvider.notifier);
     final channel = mainPlayer.currentChannel;
     if (channel != null) {
@@ -305,6 +321,8 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
     final interrupted = _interrupted;
     _interrupted = null;
     if (interrupted == null) return;
+    // It has moved to the TV meanwhile.
+    if (ref.read(castControllerProvider).isConnected) return;
 
     // The player may have been closed, or used for something else, by now.
     final mainPlayer = ref.read(playerControllerProvider.notifier);
@@ -341,7 +359,7 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
       slots: newSlots,
       activeAudioSlot: 0,
     );
-    await _disposeAllPlayers();
+    await disposeAllPlayers();
     AppLogger.info('Multi-view disabled, all players disposed');
   }
 
@@ -369,6 +387,8 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
         );
       } else {
         player = slot.player!;
+        // The provider would count both streams.
+        await player.stop();
         _updateSlot(
           slotIndex,
           (s) => s.copyWith(
@@ -381,6 +401,17 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
 
       // Players start at full volume. Only the active slot may be heard.
       await player.setVolume(slotIndex == state.activeAudioSlot ? 100 : 0);
+
+      final opened = player;
+      bool isGone() =>
+          _players[slotIndex] != opened ||
+          state.slots[slotIndex].channel?.id != channel.id;
+      await ref.read(connectionGateProvider).wait(
+            channel.streamUrl,
+            isCancelled: isGone,
+          );
+      if (isGone()) return;
+
       await player.open(Media(channel.streamUrl));
       AppLogger.info('MultiView slot $slotIndex: Playing ${channel.name}');
     } catch (e) {

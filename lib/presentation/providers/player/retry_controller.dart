@@ -40,6 +40,11 @@ class RetryController {
   Media Function(Channel channel) mediaFor =
       (channel) => Media(channel.streamUrl);
 
+  /// Waits until the provider can take another connection. Returns false if the
+  /// channel should not be opened any more.
+  Future<bool> Function(Channel channel, bool Function() isCancelled)
+      waitForConnection = (_, _) async => true;
+
   /// Whether the reopened stream is really playing.
   bool Function()? hasPlaybackStarted;
 
@@ -136,6 +141,7 @@ class RetryController {
     if (abandoned()) return;
     await Future.delayed(const Duration(milliseconds: 500));
     if (abandoned()) return;
+    if (!await waitForConnection(channel, abandoned)) return;
 
     // Whatever was reported up to here belongs to the old connection.
     _attemptError = null;

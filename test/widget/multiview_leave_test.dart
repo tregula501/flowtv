@@ -33,7 +33,7 @@ void main() {
   /// The home screen with the main channel playing.
   Future<void> pumpHome(WidgetTester tester) async {
     players = FakePlayers()..alive.addAll([main.streamUrl, tile.streamUrl]);
-    container = ProviderContainer(overrides: [players.override]);
+    container = ProviderContainer(overrides: players.overrides);
     addTearDown(container.dispose);
     await tester.pumpWidget(UncontrolledProviderScope(
       container: container,

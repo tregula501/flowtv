@@ -35,23 +35,19 @@ class CastButton extends ConsumerWidget {
         ? l10n.castConnectedTo(connectedDeviceName ?? '')
         : l10n.castToDevice;
 
-    return Semantics(
-      label: connectedLabel,
-      button: true,
-      child: IconButton(
-        icon: Icon(
-          isConnected ? Icons.cast_connected : Icons.cast,
-          color: iconColor ?? (isConnected ? Colors.blue : null),
-          size: iconSize,
-        ),
-        tooltip: connectedLabel,
-        onPressed: () {
-          final channel = ref.read(currentChannelProvider);
-          if (channel != null) {
-            showCastSheet(context, ref, channel);
-          }
-        },
+    return IconButton(
+      icon: Icon(
+        isConnected ? Icons.cast_connected : Icons.cast,
+        color: iconColor ?? (isConnected ? Colors.blue : null),
+        size: iconSize,
       ),
+      tooltip: connectedLabel,
+      onPressed: () {
+        final channel = ref.read(currentChannelProvider);
+        if (channel != null) {
+          showCastSheet(context, ref, channel);
+        }
+      },
     );
   }
 }

@@ -3,9 +3,9 @@ import 'package:flutter/material.dart';
 import '../themes/motion.dart';
 
 /// Shared "fade-through" route transition for top-level screen pushes
-/// (Settings / EPG / MultiView). A [MotionTokens.base] fade combined with a
-/// subtle scale (0.98 -> 1.0) so navigation feels cohesive with the rest of the
-/// app's motion system.
+/// (Settings / MultiView). A [MotionTokens.base] fade combined with a subtle
+/// scale (0.98 -> 1.0) so navigation feels cohesive with the rest of the app's
+/// motion system.
 ///
 /// Presentation-only: this never touches playback. Do NOT use it for any
 /// in-place fullscreen / PiP swap that mounts-unmounts a media_kit Video — it is
