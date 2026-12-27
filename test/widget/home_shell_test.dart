@@ -27,6 +27,7 @@ import 'package:flowtv/presentation/screens/player/player_screen.dart';
 import 'package:flowtv/presentation/screens/settings/settings_screen.dart';
 import 'package:flowtv/presentation/widgets/category_sidebar.dart';
 import 'package:flowtv/presentation/widgets/channel_grid.dart';
+import 'package:flowtv/presentation/widgets/common/anchored_list.dart';
 import 'package:flowtv/presentation/widgets/common/skeleton.dart';
 import 'package:flowtv/presentation/widgets/guide/guide_list.dart';
 import 'package:flowtv/presentation/widgets/today/event_tile.dart';
@@ -1407,6 +1408,125 @@ void main() {
             reason: '$size');
       }
       expect(_firstTile(tester).channel, first.channel);
+    });
+  });
+
+  group('pressing the open page again', () {
+    final channels = [
+      for (var i = 0; i < 200; i++) listedChannel(i + 1000, 'Channel $i'),
+    ];
+    final events = [
+      for (var i = 0; i < 60; i++)
+        testEvent('Visitors $i', 'Hosts $i', firstChannel: 2000 + i),
+    ];
+
+    /// Of the page, not of the categories.
+    ScrollPosition position(WidgetTester tester) => tester
+        .state<ScrollableState>(find
+            .descendant(
+              of: find.byType(AnchoredList),
+              matching: find.byType(Scrollable),
+            )
+            .first)
+        .position;
+
+    testWidgets('goes to its top', (tester) async {
+      await _pump(
+        tester,
+        const HomeScreen(),
+        channels: channels,
+        events: events,
+        reduceMotion: false,
+      );
+      for (final page in ['Today', 'All Channels']) {
+        await tester.tap(_inSidebar(page));
+        await tester.pump(const Duration(seconds: 1));
+        final list = position(tester);
+        final screen = list.viewportDimension;
+        list.jumpTo(3 * screen);
+        await tester.pump();
+        await tester.tap(_inSidebar(page));
+        await tester.pump();
+        // Not all of the way.
+        expect(list.pixels, screen, reason: page);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(list.pixels, inExclusiveRange(0, screen));
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(list.pixels, 0, reason: page);
+        await tester.pump(const Duration(seconds: 1));
+      }
+    });
+
+    testWidgets('but not with a double click, nor out of a search',
+        (tester) async {
+      await _pump(
+        tester,
+        const HomeScreen(),
+        channels: channels,
+        events: events,
+      );
+      position(tester).jumpTo(1000);
+      await tester.pump();
+      await tester.tap(_inSidebar('All Channels'));
+      await tester.pump(const Duration(seconds: 1));
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(_inSidebar('Today'));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(position(tester).pixels, 1000);
+
+      await tester.pump(const Duration(seconds: 1));
+      await _search(tester, 'hosts');
+      expect(find.byType(SearchResults), findsOneWidget);
+      await tester.tap(_inSidebar('Today'));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(TodayView), findsOneWidget);
+      expect(position(tester).pixels, 1000);
+
+      await tester.tap(_inSidebar('Today'));
+      await tester.pump();
+      expect(position(tester).pixels, 0, reason: 'at once without motion');
+    });
+
+    testGuide('works for the lists of a phone, not for the guide',
+        (tester) async {
+      await _pump(
+        tester,
+        const MobileHomeScreen(),
+        size: _phone,
+        platform: TargetPlatform.android,
+        channels: channels,
+        events: events,
+        overrides: _guide,
+      );
+      for (final (label, isAtTop) in [
+        ('Today', true),
+        ('Channels', true),
+        ('Guide', false),
+      ]) {
+        final tab = find.descendant(
+          of: find.byType(BottomNavigationBar),
+          matching: find.text(label),
+        );
+        await tester.tap(tab);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump();
+        position(tester).jumpTo(1000);
+        await tester.pump();
+        await tester.tap(tab);
+        await tester.pump(const Duration(seconds: 1));
+        expect(position(tester).pixels, isAtTop ? 0 : 1000, reason: label);
+
+        // The first press only closes a search.
+        position(tester).jumpTo(1000);
+        await tester.pump();
+        await tester.tap(find.byTooltip('Search'));
+        await tester.pump();
+        await tester.tap(tab);
+        await tester.pump(const Duration(seconds: 1));
+        expect(_searchField, findsNothing);
+        expect(position(tester).pixels, 1000, reason: label);
+      }
     });
   });
 

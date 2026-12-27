@@ -1,8 +1,28 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/themes/motion.dart';
 import '../../providers/channel_provider.dart';
+import '../today/feed_bar.dart' show DoubleClickFilter;
 import 'list_place.dart';
+
+/// Goes up when the open page is pressed again where one changes pages. Its list
+/// goes to the top then.
+class PageTopNotifier extends Notifier<int> {
+  final _clicks = DoubleClickFilter();
+
+  @override
+  int build() => 0;
+
+  /// To be told about every press of a page, or a double click on another one
+  /// would count as well.
+  void press({required bool isOpen}) {
+    if (_clicks.accepts() && isOpen) state++;
+  }
+}
+
+final pageTopProvider =
+    NotifierProvider<PageTopNotifier, int>(PageTopNotifier.new);
 
 /// A list that keeps its [ListPlace], also while it is not on the screen.
 class AnchoredList extends ConsumerStatefulWidget {
@@ -75,6 +95,23 @@ class _AnchoredListState extends ConsumerState<AnchoredList> {
     return controller..addListener(() => _place.scrollTo(controller.offset));
   }
 
+  void _goToTop() {
+    final position = _controller?.positions.singleOrNull;
+    if (position == null) return;
+    if (context.reduceMotion) {
+      position.jumpTo(0);
+      return;
+    }
+    // Only the end of a long way is shown. All of it would have to be built.
+    final screen = position.viewportDimension;
+    if (position.pixels > 2 * screen) position.jumpTo(screen);
+    position.animateTo(
+      0,
+      duration: MotionTokens.emphasized,
+      curve: MotionTokens.exit,
+    );
+  }
+
   @override
   void dispose() {
     _controller?.dispose();
@@ -85,6 +122,7 @@ class _AnchoredListState extends ConsumerState<AnchoredList> {
   Widget build(BuildContext context) {
     // Once the player is closed, it is too late to ask.
     ref.listen(currentChannelProvider, (_, _) => _play());
+    ref.listen(pageTopProvider, (_, _) => _goToTop());
     return Listener(
       onPointerDown: (event) => _place.press(event.localPosition),
       child: LayoutBuilder(
