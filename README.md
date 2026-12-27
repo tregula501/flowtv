@@ -1,3 +1,5 @@
+<img src="design/flowtv-icon.svg" width="96" alt="The FlowTV logo">
+
 # FlowTV
 
 A modern, cross-platform IPTV streaming application with EPG (Electronic Program Guide), DVR capabilities, and multi-view support.

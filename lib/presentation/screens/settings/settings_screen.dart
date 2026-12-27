@@ -10,6 +10,7 @@ import '../../providers/playlist_provider.dart';
 import '../../providers/epg_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../widgets/add_playlist_dialog.dart';
+import '../../widgets/common/flow_logo.dart';
 import '../../widgets/edit_playlist_dialog.dart';
 import '../../../core/extensions/datetime_extensions.dart';
 import '../../../core/constants/app_constants.dart';
@@ -441,7 +442,7 @@ class SettingsScreen extends ConsumerWidget {
         );
 
     return ListTile(
-      leading: const Icon(Icons.info_outline),
+      leading: const FlowLogo(),
       title: const Text(AppConstants.appName),
       subtitle: Text('Version $version'),
       onTap: () {
@@ -449,6 +450,7 @@ class SettingsScreen extends ConsumerWidget {
           context: context,
           applicationName: AppConstants.appName,
           applicationVersion: version,
+          applicationIcon: const FlowAppIcon(),
           applicationLegalese: l10n.gplLicense,
           children: [
             const SizedBox(height: 16),
