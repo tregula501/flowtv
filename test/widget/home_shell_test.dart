@@ -1287,26 +1287,41 @@ void main() {
       channels: const [],
       events: [
         for (var i = 0; i < 15; i++)
-          testEvent('Visitors $i', 'Hosts $i', feeds: 3, firstChannel: 1000 + 10 * i),
+          testEvent(
+            'Visitors $i',
+            'Hosts $i',
+            // Two leagues, for the row with the filter.
+            league: i.isEven ? League.nfl : League.nba,
+            feeds: 3,
+            firstChannel: 1000 + 10 * i,
+          ),
       ],
     );
-    // In the right column, where the buttons and lists of the player will be.
-    for (final event in [2, 5, 8]) {
-      final place = tester.getCenter(find.text('Visitors $event'));
-      final opened = 1000 + 10 * event;
+    // In the right column. The player has another event there, "Try another
+    // feed", and the fullscreen button.
+    for (final place in const [
+      Offset(1100, 514),
+      Offset(1100, 418),
+      Offset(1240, 298),
+    ]) {
+      _watched(container).clear();
       await tester.tapAt(place);
       await tester.pump(const Duration(milliseconds: 100));
-      expect(find.byType(PlayerScreen), findsOneWidget);
       expect(tester.getRect(find.byType(PlayerScreen)).contains(place), isTrue);
       await tester.tapAt(place);
       await tester.pump(const Duration(milliseconds: 500));
-      expect(_watched(container).last, opened);
-      expect(_isFullscreen(container), isFalse);
+      expect(_watched(container), hasLength(1), reason: 'at $place');
+      expect(_isFullscreen(container), isFalse, reason: 'at $place');
 
+      // The same place works a moment later.
+      if (place.dy > 400) {
+        await tester.tapAt(place);
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(_watched(container), hasLength(2), reason: 'at $place');
+      }
       container.read(currentChannelProvider.notifier).select(null);
       await tester.pump(const Duration(seconds: 1));
     }
-    expect(_watched(container), [1020, 1050, 1080]);
   });
 
   testWidgets('games that are over are listed last, without loud colors',
