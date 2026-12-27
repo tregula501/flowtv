@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/utils/logger.dart';
+import 'connection_gate.dart';
 
 /// Lightweight view of a network interface for IP picking. Used so the
 /// picker logic can be unit-tested without depending on `dart:io`'s
@@ -143,168 +145,98 @@ WifiPickResult pickWifiInterface(List<NetworkInterfaceView> interfaces) {
 ///   HTTPS→HTTP signed redirect and reconnects when the provider drops the
 ///   connection (the main cause of casts dying after a while).
 class HlsProxyService {
+  HlsProxyService._()
+      : _wifiIp = _getWifiIp,
+        _launchFfmpeg = _launchBundledFfmpeg,
+        _tempDir = getTemporaryDirectory,
+        _gate = ConnectionGate.instance,
+        _timing = const HlsProxyTiming();
+
+  /// A proxy with its surroundings replaced: [launchFfmpeg] starts a process
+  /// that reads MPEG-TS from stdin and writes `live.m3u8` and its segments to
+  /// the working directory it is given.
+  @visibleForTesting
+  HlsProxyService.forTesting({
+    required Future<Process?> Function(List<String> args, String workingDir)
+        launchFfmpeg,
+    required Directory tempDir,
+    required ConnectionGate gate,
+    HlsProxyTiming timing = const HlsProxyTiming(),
+  })  : _gate = gate,
+        _wifiIp = (() async => '127.0.0.1'),
+        _launchFfmpeg = launchFfmpeg,
+        _tempDir = (() async => tempDir),
+        _timing = timing;
+
   static HlsProxyService? _instance;
   static HlsProxyService get instance => _instance ??= HlsProxyService._();
-  HlsProxyService._();
 
   static const _packageName = 'io.github.tregula501.flowtv';
 
-  // HLS shape. A deliberately SHORT window: 2s segments × 5 = ~10s. The
-  // "Stream TV" receiver over-buffers and renders audio far behind video (a
-  // constant ~30s offset, larger than our old 24s window). Bounding the window
-  // to ~10s caps the worst-case A/V offset and keeps the receiver near the live
-  // edge. Requires the 2s GOP that the transcode path produces (-g 60 @ 30fps).
-  static const _segmentSeconds = 2;
-  static const _listSize = 5;
-  static const _readyTimeout = Duration(seconds: 25);
+  final Future<String?> Function() _wifiIp;
+  final Future<Process?> Function(List<String> args, String workingDir)
+      _launchFfmpeg;
+  final Future<Directory> Function() _tempDir;
+  final HlsProxyTiming _timing;
+  final ConnectionGate _gate;
 
-  // Upstream providers commonly reject empty/unknown User-Agents.
-  static const _userAgent = 'VLC/3.0.20 LibVLC/3.0.20';
+  /// Whether the last stream could not be served because the provider had no
+  /// connection to spare.
+  bool get wasRefused => _wasRefused;
+  bool _wasRefused = false;
 
-  static final _segmentPattern = RegExp(r'^/seg_\d+\.ts$');
+  /// Called when a stream that was being served has ended for good: the channel
+  /// stopped sending, or ffmpeg keeps crashing. Not called after [stop].
+  void Function()? onFailed;
 
-  /// When true, re-encode video to 1080p30 Baseline H.264 via the hardware
-  /// encoder instead of copying it.
-  ///
-  /// Enabled because it gives a controlled 2s GOP (`-g 60` @ 30fps), which lets
-  /// us emit 2s segments and run the tight ~10s live window above. Copying the
-  /// source instead would tie segment size to the broadcast's GOP (~4s),
-  /// forcing a larger window. The re-encode also yields a clean, correctly
-  /// labeled bitstream and stays A/V-synced (~2.6x realtime on the Fire HD 10).
-  bool transcodeVideo = true;
+  _ProxySession? _session;
 
-  HttpServer? _server;
-  String? _wifiIp;
-  String? _activeUrl;
-  String? _ffmpegPath;
-  Directory? _hlsDir;
+  bool get isRunning => _session != null;
 
-  Process? _ffmpeg;
-  StreamSubscription<String>? _ffmpegStderrSub;
-  int _ffmpegRestarts = 0;
-
-  HttpClient? _upstreamClient;
-  int _reconnects = 0;
-
-  bool _stopping = false;
-  bool _stopped = true;
-
-  bool get isRunning => _server != null && !_stopped;
-
-  // ---------------------------------------------------------------------------
-  // Lifecycle
-  // ---------------------------------------------------------------------------
-
+  /// Serve [tsStreamUrl] as HLS. Returns the address for the receiver once
+  /// there is something to play, or null if the channel cannot be served or
+  /// another [start] or [stop] came in between.
   Future<String?> start(String tsStreamUrl) async {
-    if (isRunning && _activeUrl == tsStreamUrl && _wifiIp != null) {
-      return 'http://$_wifiIp:${_server!.port}/live.m3u8';
+    final current = _session;
+    if (current != null && current.url == tsStreamUrl) {
+      return await current.ready ? current.hlsUrl : null;
     }
 
-    await stop();
-    _stopping = false;
-    _stopped = false;
-    _reconnects = 0;
-    _ffmpegRestarts = 0;
+    // Taking the slot before anything else is awaited makes the newest call
+    // win, whatever the older ones are waiting for.
+    final session = _session = _ProxySession(
+      url: tsStreamUrl,
+      launchFfmpeg: _launchFfmpeg,
+      timing: _timing,
+      gate: _gate,
+    );
+    session.onFailed = () {
+      if (!identical(_session, session)) return;
+      _session = null;
+      _wasRefused = session.isRefused;
+      onFailed?.call();
+    };
 
-    final ip = await _getWifiIp();
-    if (ip == null) {
-      AppLogger.error('HLS proxy: Could not determine WiFi IP');
-      await stop();
-      return null;
+    await current?.close();
+    if (await session.open(_wifiIp, _tempDir)) return session.hlsUrl;
+
+    if (identical(_session, session)) {
+      _session = null;
+      _wasRefused = session.isRefused;
     }
-    _wifiIp = ip;
-
-    _ffmpegPath = await _resolveFfmpegPath();
-    if (_ffmpegPath == null) {
-      AppLogger.error('HLS proxy: ffmpeg binary not found — cannot cast');
-      await stop();
-      return null;
-    }
-
-    try {
-      final base = await getTemporaryDirectory();
-      final dir = Directory('${base.path}/cast_hls');
-      if (await dir.exists()) await dir.delete(recursive: true);
-      await dir.create(recursive: true);
-      _hlsDir = dir;
-
-      _server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
-      final port = _server!.port;
-      AppLogger.info('HLS proxy: Listening on 0.0.0.0:$port (WiFi IP: $ip)');
-      _server!.listen(_handleRequest);
-
-      if (!await _startFfmpeg()) {
-        AppLogger.error('HLS proxy: Failed to launch ffmpeg');
-        await stop();
-        return null;
-      }
-
-      _activeUrl = tsStreamUrl;
-      unawaited(_fetchLoop(tsStreamUrl));
-
-      final ready = await _waitForManifest();
-      if (!ready) {
-        AppLogger.error('HLS proxy: ffmpeg did not produce a playable manifest');
-        await stop();
-        return null;
-      }
-
-      final hlsUrl = 'http://$ip:$port/live.m3u8';
-      AppLogger.info('HLS proxy: Ready — $hlsUrl');
-      return hlsUrl;
-    } catch (e) {
-      AppLogger.error('HLS proxy: Failed to start — $e');
-      await stop();
-      return null;
-    }
+    await session.close();
+    return null;
   }
 
   Future<void> stop() async {
-    _stopping = true;
-
-    // Closing the upstream client aborts any in-flight addStream() pumping
-    // the response into ffmpeg's stdin, which lets _fetchLoop exit.
-    _upstreamClient?.close(force: true);
-    _upstreamClient = null;
-
-    await _ffmpegStderrSub?.cancel();
-    _ffmpegStderrSub = null;
-
-    final ff = _ffmpeg;
-    _ffmpeg = null;
-    if (ff != null) {
-      try {
-        await ff.stdin.close();
-      } catch (_) {}
-      ff.kill(ProcessSignal.sigkill);
-    }
-
-    await _server?.close(force: true);
-    _server = null;
-
-    final dir = _hlsDir;
-    _hlsDir = null;
-    if (dir != null) {
-      try {
-        await dir.delete(recursive: true);
-      } catch (_) {}
-    }
-
-    _wifiIp = null;
-    _activeUrl = null;
-    _reconnects = 0;
-    _ffmpegRestarts = 0;
-    _stopped = true;
-    AppLogger.info('HLS proxy: Stopped');
+    final session = _session;
+    _session = null;
+    await session?.close();
   }
-
-  // ---------------------------------------------------------------------------
-  // ffmpeg
-  // ---------------------------------------------------------------------------
 
   /// Locate the bundled ffmpeg binary (shipped as `libffmpeg.so` in the
   /// app's native library directory so Android allows executing it).
-  Future<String?> _resolveFfmpegPath() async {
+  static Future<String?> _resolveFfmpegPath() async {
     if (!Platform.isAndroid) return null;
     try {
       final pm = await Process.run('pm', ['path', _packageName]);
@@ -328,297 +260,22 @@ class HlsProxyService {
     return null;
   }
 
-  List<String> _videoArgs() {
-    if (transcodeVideo) {
-      // Hardware H.264 encode, capped at 30fps. Keeps full resolution but
-      // halves the receiver's decode rate.
-      return [
-        '-c:v', 'h264_mediacodec',
-        '-vf', 'fps=30',
-        '-b:v', '6M',
-        '-g', '60',
-      ];
-    }
-    return ['-c:v', 'copy'];
-  }
-
-  Future<bool> _startFfmpeg() async {
-    final dir = _hlsDir;
-    final ffmpeg = _ffmpegPath;
-    if (dir == null || ffmpeg == null) return false;
-
-    final args = <String>[
-      '-hide_banner',
-      '-loglevel', 'warning',
-      '-fflags', '+genpts',
-      '-analyzeduration', '3000000',
-      '-probesize', '3000000',
-      '-f', 'mpegts',
-      '-i', 'pipe:0',
-      '-map', '0:v:0',
-      '-map', '0:a:0?',
-      ..._videoArgs(),
-      '-c:a', 'aac',
-      '-b:a', '160k',
-      '-ac', '2',
-      '-ar', '48000',
-      '-max_muxing_queue_size', '1024',
-      '-f', 'hls',
-      '-hls_time', '$_segmentSeconds',
-      '-hls_list_size', '$_listSize',
-      // MPEG-TS segments. fMP4 was tried but the "Stream TV" Default Media
-      // Receiver refuses to render it (loads init + a few fragments then
-      // black-screens, regardless of codec/profile). TS is the only format
-      // this receiver actually plays. program_date_time gives absolute time
-      // anchors to help its demuxer align audio/video.
-      '-hls_flags',
-      'delete_segments+omit_endlist+independent_segments+program_date_time',
-      '-hls_segment_type', 'mpegts',
-      '-hls_allow_cache', '0',
-      '-hls_delete_threshold', '1',
-      '-hls_segment_filename', 'seg_%d.ts',
-      'live.m3u8',
-    ];
-
-    try {
-      // Run with the HLS dir as cwd so ffmpeg writes init.mp4 / segments /
-      // playlist there and emits bare (relative) URIs in the manifest.
-      final proc = await Process.start(ffmpeg, args, workingDirectory: dir.path);
-      _ffmpeg = proc;
-      AppLogger.info(
-        'HLS proxy: ffmpeg started (video=${transcodeVideo ? "30fps h264_mediacodec" : "copy"})',
-      );
-
-      // HLS muxer writes to files; stdout is unused but must be drained so
-      // the process never blocks on a full pipe.
-      unawaited(proc.stdout.drain<void>().catchError((_) {}));
-
-      _ffmpegStderrSub = proc.stderr
-          .transform(const SystemEncoding().decoder)
-          .transform(const LineSplitter())
-          .listen((line) {
-        if (line.trim().isNotEmpty) {
-          AppLogger.info('HLS proxy: ffmpeg: ${line.trim()}');
-        }
-      });
-
-      unawaited(proc.exitCode.then((code) {
-        if (_stopping || !identical(_ffmpeg, proc)) return;
-        AppLogger.warning('HLS proxy: ffmpeg exited (code=$code)');
-        unawaited(_restartFfmpeg());
-      }));
-
-      return true;
-    } catch (e) {
-      AppLogger.error('HLS proxy: ffmpeg launch failed — $e');
-      _ffmpeg = null;
-      return false;
-    }
-  }
-
-  Future<void> _restartFfmpeg() async {
-    if (_stopping) return;
-    if (_ffmpegRestarts >= 3) {
-      AppLogger.error('HLS proxy: ffmpeg restarted too many times, giving up');
-      await stop();
-      return;
-    }
-    _ffmpegRestarts++;
-    AppLogger.info('HLS proxy: Restarting ffmpeg (attempt $_ffmpegRestarts)');
-    await Future<void>.delayed(const Duration(milliseconds: 500));
-    if (_stopping) return;
-    await _startFfmpeg();
-  }
-
-  // ---------------------------------------------------------------------------
-  // Upstream fetch (Dart owns the socket: TLS, redirects, reconnect)
-  // ---------------------------------------------------------------------------
-
-  Future<void> _fetchLoop(String url) async {
-    _upstreamClient = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10);
-
-    while (!_stopping) {
-      final ff = _ffmpeg;
-      if (ff == null) {
-        // ffmpeg is (re)starting — wait briefly and retry.
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-        continue;
-      }
-
-      try {
-        final request = await _upstreamClient!.getUrl(Uri.parse(url));
-        request.followRedirects = true;
-        request.maxRedirects = 5;
-        request.headers.set(HttpHeaders.userAgentHeader, _userAgent);
-        final response = await request.close();
-
-        if (response.statusCode < 200 || response.statusCode >= 300) {
-          AppLogger.error('HLS proxy: Upstream ${response.statusCode}');
-          await response.drain<void>().catchError((_) {});
-          await _backoff();
-          continue;
-        }
-
-        AppLogger.info(
-          'HLS proxy: Upstream connected (${response.statusCode})'
-          '${_reconnects > 0 ? " [reconnect #$_reconnects]" : ""}',
-        );
-
-        // Pump the response into ffmpeg's stdin. addStream() honors
-        // backpressure and — crucially — does NOT close the sink when the
-        // response ends, so the same ffmpeg process survives reconnects.
-        await ff.stdin.addStream(response);
-
-        if (_stopping) break;
-        AppLogger.warning('HLS proxy: Upstream ended — reconnecting');
-        _reconnects++;
-        await _backoff(short: true);
-      } catch (e) {
-        if (_stopping) break;
-        AppLogger.error('HLS proxy: Upstream/pipe error — $e; reconnecting');
-        _reconnects++;
-        await _backoff();
-      }
-    }
-  }
-
-  Future<void> _backoff({bool short = false}) async {
-    if (short) {
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      return;
-    }
-    final secs = (_reconnects.clamp(1, 5));
-    await Future<void>.delayed(Duration(seconds: secs));
-  }
-
-  // ---------------------------------------------------------------------------
-  // Readiness
-  // ---------------------------------------------------------------------------
-
-  Future<bool> _waitForManifest() async {
-    final dir = _hlsDir;
-    if (dir == null) return false;
-    final manifest = File('${dir.path}/live.m3u8');
-    final deadline = DateTime.now().add(_readyTimeout);
-
-    while (DateTime.now().isBefore(deadline) && !_stopping) {
-      if (await manifest.exists()) {
-        try {
-          final text = await manifest.readAsString();
-          final segCount = _segmentRefPattern.allMatches(text).length;
-          if (segCount >= 2) return true;
-        } catch (_) {
-          // manifest mid-write; retry
-        }
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-    }
-    return false;
-  }
-
-  static final _segmentRefPattern = RegExp(r'seg_\d+\.ts');
-
-  // ---------------------------------------------------------------------------
-  // HTTP serving
-  // ---------------------------------------------------------------------------
-
-  void _addCorsHeaders(HttpResponse response) {
-    response.headers
-      ..set('Access-Control-Allow-Origin', '*')
-      ..set('Access-Control-Allow-Methods', 'GET, OPTIONS')
-      ..set('Access-Control-Allow-Headers',
-          'Content-Type, Range, User-Agent, X-Requested-With, '
-          'If-Modified-Since, Cache-Control')
-      ..set('Access-Control-Expose-Headers', 'Content-Length, Content-Range');
-  }
-
-  Future<void> _handleRequest(HttpRequest request) async {
-    final path = request.uri.path;
-
-    if (request.method == 'OPTIONS') {
-      _addCorsHeaders(request.response);
-      request.response
-        ..statusCode = HttpStatus.noContent
-        ..close();
-      return;
-    }
-
-    final from = request.connectionInfo?.remoteAddress.address ?? '?';
-    AppLogger.debug('HLS proxy: ${request.method} $path from $from');
-
-    if (path == '/live.m3u8') {
-      await _serveFile(
-        request,
-        'live.m3u8',
-        ContentType('application', 'x-mpegurl'),
-        cacheControl: 'no-cache, no-store',
-      );
-    } else if (_segmentPattern.hasMatch(path)) {
-      await _serveFile(
-        request,
-        path.substring(1), // strip leading '/'
-        ContentType('video', 'mp2t'),
-        cacheControl: 'no-cache',
-      );
-    } else {
-      request.response
-        ..statusCode = HttpStatus.notFound
-        ..close();
-    }
-  }
-
-  Future<void> _serveFile(
-    HttpRequest request,
-    String name,
-    ContentType contentType, {
-    required String cacheControl,
-  }) async {
-    final dir = _hlsDir;
-    if (dir == null) {
-      request.response
-        ..statusCode = HttpStatus.serviceUnavailable
-        ..close();
-      return;
-    }
-
-    final file = File('${dir.path}/$name');
-    Uint8List bytes;
-    try {
-      if (!await file.exists()) {
-        request.response
-          ..statusCode = HttpStatus.notFound
-          ..close();
-        return;
-      }
-      bytes = await file.readAsBytes();
-    } catch (_) {
-      try {
-        request.response
-          ..statusCode = HttpStatus.notFound
-          ..close();
-      } catch (_) {}
-      return;
-    }
-
-    try {
-      _addCorsHeaders(request.response);
-      request.response
-        ..headers.contentType = contentType
-        ..headers.set('Cache-Control', cacheControl)
-        ..headers.contentLength = bytes.length
-        ..add(bytes);
-      await request.response.close();
-    } catch (_) {
-      // Receiver aborted the download — normal during channel switches.
-    }
+  static Future<Process?> _launchBundledFfmpeg(
+    List<String> args,
+    String workingDir,
+  ) async {
+    final ffmpeg = await _resolveFfmpegPath();
+    if (ffmpeg == null) return null;
+    // Run with the HLS dir as cwd so ffmpeg writes segments and playlist there
+    // and emits bare (relative) URIs in the manifest.
+    return Process.start(ffmpeg, args, workingDirectory: workingDir);
   }
 
   // ---------------------------------------------------------------------------
   // Network
   // ---------------------------------------------------------------------------
 
-  Future<String?> _getWifiIp() async {
+  static Future<String?> _getWifiIp() async {
     try {
       final interfaces = await NetworkInterface.list(
         type: InternetAddressType.IPv4,
@@ -675,5 +332,594 @@ class HlsProxyService {
       AppLogger.error('HLS proxy: Failed to get WiFi IP — $e');
     }
     return null;
+  }
+}
+
+/// How patient the proxy is.
+class HlsProxyTiming {
+  const HlsProxyTiming({
+    this.ready = const Duration(seconds: 40),
+    this.answer = const Duration(seconds: 20),
+    this.stall = const Duration(seconds: 8),
+    this.stuck = const Duration(seconds: 10),
+    this.stuckBytes = 500 * 1000,
+    this.startSegments = 5,
+    this.giveUp = const Duration(seconds: 60),
+    this.healthy = const Duration(seconds: 60),
+    this.retry = const Duration(seconds: 1),
+  });
+
+  /// How long a channel may take until there is something to play.
+  final Duration ready;
+
+  /// How long the provider may take to answer a request. Some start the channel
+  /// first.
+  final Duration answer;
+
+  /// How long a stream may go silent before its connection is replaced.
+  final Duration stall;
+
+  /// How long ffmpeg may produce nothing although it has been given at least
+  /// [stuckBytes]. The hardware encoder of a Fire tablet hangs now and then when
+  /// it is started, and works when it is started again.
+  final Duration stuck;
+  final int stuckBytes;
+
+  /// How many segments there have to be before the receiver is told to start.
+  /// They are the reserve it lives on: it plays as fast as new ones arrive.
+  final int startSegments;
+
+  /// How long to keep going without producing any new video.
+  final Duration giveUp;
+
+  /// How long ffmpeg has to run for its earlier crashes to be forgotten.
+  final Duration healthy;
+
+  /// Base delay between two connection attempts.
+  final Duration retry;
+}
+
+/// Everything that belongs to one stream being served: the connection to the
+/// provider, the ffmpeg process, the files and the web server. Nothing is
+/// shared between sessions, so an old one that is still winding down cannot
+/// touch a new one.
+class _ProxySession {
+  _ProxySession({
+    required this.url,
+    required Future<Process?> Function(List<String> args, String workingDir)
+        launchFfmpeg,
+    required HlsProxyTiming timing,
+    required ConnectionGate gate,
+  })  : _launchFfmpeg = launchFfmpeg,
+        _gate = gate,
+        _timing = timing;
+
+  // HLS shape, for the player that Google's receiver has used since 2026
+  // (Shaka). It stays as far behind the live edge as HOLD-BACK says. Without
+  // that tag it takes three segments, or fewer if there are not that many when
+  // it starts. An older TV cannot keep up with a reserve of a few seconds: it
+  // plays for half a second, runs dry, and gives up after some repetitions.
+  //
+  // The player before that one needed the opposite. It put the sound far behind
+  // the picture unless the list was cut to about 10s.
+  static const _segmentSeconds = 2;
+  static const _listSize = 12;
+  static const _holdBackSeconds = 10;
+
+  static const _maxFfmpegRestarts = 3;
+
+  // Upstream providers commonly reject empty/unknown User-Agents.
+  static const _userAgent = 'VLC/3.0.20 LibVLC/3.0.20';
+
+  static final _segmentPattern = RegExp(r'^/seg_\d+\.ts$');
+  static final _segmentRefPattern = RegExp(r'seg_\d+\.ts');
+
+  /// The folders of the sessions that are alive.
+  static final _liveDirs = <String>{};
+
+  final String url;
+  final Future<Process?> Function(List<String> args, String workingDir)
+      _launchFfmpeg;
+  final HlsProxyTiming _timing;
+  final ConnectionGate _gate;
+
+  /// Whether the last attempt found all connections of the account in use.
+  bool isRefused = false;
+
+  void Function()? onFailed;
+
+  final _ready = Completer<bool>();
+  final _closing = Completer<void>();
+  String? _ip;
+  HttpServer? _server;
+  Directory? _dir;
+  HttpClient? _client;
+
+  Process? _ffmpeg;
+  final _ffmpegAge = Stopwatch();
+  int _ffmpegRestarts = 0;
+
+  Timer? _outputCheck;
+
+  /// What ffmpeg has been given since it last produced something.
+  int _bytesSinceOutput = 0;
+
+  /// Whether the stream could be served. Completes when that is decided.
+  Future<bool> get ready => _ready.future;
+
+  String get hlsUrl => 'http://$_ip:${_server?.port}/live.m3u8';
+
+  bool get _isClosed => _closing.isCompleted;
+
+  // ---------------------------------------------------------------------------
+  // Lifecycle
+  // ---------------------------------------------------------------------------
+
+  Future<bool> open(
+    Future<String?> Function() wifiIp,
+    Future<Directory> Function() tempDir,
+  ) async {
+    var opened = false;
+    try {
+      opened = await _open(wifiIp, tempDir);
+    } catch (e) {
+      AppLogger.error('HLS proxy: Failed to start — $e');
+    }
+    if (!_ready.isCompleted) _ready.complete(opened);
+    return opened;
+  }
+
+  Future<bool> _open(
+    Future<String?> Function() wifiIp,
+    Future<Directory> Function() tempDir,
+  ) async {
+    _ip = await wifiIp();
+    if (_isClosed) return false;
+    if (_ip == null) {
+      AppLogger.error('HLS proxy: Could not determine WiFi IP');
+      return false;
+    }
+
+    final base = Directory('${(await tempDir()).path}/cast_hls');
+    await base.create(recursive: true);
+    final dir = _dir = await base.createTemp('s');
+    _liveDirs.add(dir.path);
+    await _deleteLeftovers(base);
+    if (_isClosed) {
+      await _deleteFiles();
+      return false;
+    }
+
+    final server = _server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+    if (_isClosed) {
+      await server.close(force: true);
+      return false;
+    }
+    AppLogger.info(
+        'HLS proxy: Listening on 0.0.0.0:${server.port} (WiFi IP: $_ip)');
+    server.listen(_handleRequest);
+
+    if (!await _startFfmpeg()) return false;
+
+    _watchOutput(dir);
+    unawaited(_fetchLoop());
+
+    if (!await _waitForManifest(dir)) {
+      if (!_isClosed) {
+        AppLogger.error('HLS proxy: ffmpeg did not produce a playable manifest');
+      }
+      return false;
+    }
+    AppLogger.info('HLS proxy: Ready — $hlsUrl');
+    return true;
+  }
+
+  Future<void> close() async {
+    if (_isClosed) return;
+    _closing.complete();
+    if (!_ready.isCompleted) _ready.complete(false);
+
+    _outputCheck?.cancel();
+    // Closing the client aborts the stream being pumped into ffmpeg.
+    _client?.close(force: true);
+    _killFfmpeg();
+    await _server?.close(force: true);
+    await _deleteFiles();
+    AppLogger.info('HLS proxy: Stopped');
+  }
+
+  /// The stream is over. Clean up and tell the owner, unless it was never
+  /// served in the first place: then [open] reports it.
+  Future<void> _fail(String reason) async {
+    if (_isClosed) return;
+    AppLogger.error('HLS proxy: Giving up — $reason');
+    final wasServing = _ready.isCompleted;
+    await close();
+    if (wasServing) onFailed?.call();
+  }
+
+  Future<void> _deleteFiles() async {
+    final dir = _dir;
+    if (dir == null) return;
+    _liveDirs.remove(dir.path);
+    try {
+      await dir.delete(recursive: true);
+    } catch (_) {
+      // Still in use by a dying ffmpeg. The next cast deletes it.
+    }
+  }
+
+  /// Delete what casts have left behind that were killed with the app.
+  static Future<void> _deleteLeftovers(Directory base) async {
+    try {
+      await for (final entry in base.list()) {
+        if (!_liveDirs.contains(entry.path)) await entry.delete(recursive: true);
+      }
+    } catch (e) {
+      AppLogger.warning('HLS proxy: Could not delete old files — $e');
+    }
+  }
+
+  /// Give up when no new video comes out any more, whatever the reason: a dead
+  /// channel, a provider that answers with something else, a stuck ffmpeg.
+  void _watchOutput(Directory dir) {
+    final playlist = File('${dir.path}/live.m3u8');
+    final sinceNewVideo = Stopwatch()..start();
+    var last = '';
+    final interval =
+        (_timing.stuck < _timing.giveUp ? _timing.stuck : _timing.giveUp) ~/ 10;
+    _outputCheck = Timer.periodic(interval, (_) async {
+      try {
+        final segments = _segmentRefPattern
+            .allMatches(await playlist.readAsString())
+            .map((m) => m[0])
+            .join();
+        if (segments != last) {
+          last = segments;
+          sinceNewVideo.reset();
+          _bytesSinceOutput = 0;
+        }
+      } catch (_) {
+        // Not there yet, or being written.
+      }
+      if (sinceNewVideo.elapsed >= _timing.giveUp) {
+        await _fail('no new video for ${_timing.giveUp.inSeconds}s');
+      } else if (sinceNewVideo.elapsed >= _timing.stuck &&
+          _ffmpegAge.elapsed >= _timing.stuck &&
+          _bytesSinceOutput >= _timing.stuckBytes) {
+        AppLogger.warning('HLS proxy: ffmpeg is stuck');
+        _bytesSinceOutput = 0;
+        // Its exit handler starts another one.
+        _ffmpeg?.kill(ProcessSignal.sigkill);
+      }
+    });
+  }
+
+  /// Wait, but no longer than this session lives.
+  Future<void> _pause(Duration duration) =>
+      Future.any([Future<void>.delayed(duration), _closing.future]);
+
+  // ---------------------------------------------------------------------------
+  // ffmpeg
+  // ---------------------------------------------------------------------------
+
+  static List<String> _ffmpegArgs({required bool resume}) => [
+        '-hide_banner',
+        '-loglevel', 'warning',
+        '-fflags', '+genpts',
+        '-analyzeduration', '3000000',
+        '-probesize', '3000000',
+        '-f', 'mpegts',
+        '-i', 'pipe:0',
+        '-map', '0:v:0',
+        '-map', '0:a:0?',
+        // Hardware H.264 encode, capped at 30fps. Re-encoding instead of
+        // copying gives a controlled 2s GOP (`-g 60` @ 30fps), which the tight
+        // live window needs: copying would tie segments to the broadcast's ~4s
+        // GOP. Stays A/V-synced (~2.6x realtime on the Fire HD 10).
+        '-c:v', 'h264_mediacodec',
+        '-vf', 'fps=30',
+        '-b:v', '6M',
+        '-g', '60',
+        '-c:a', 'aac',
+        '-b:a', '160k',
+        '-ac', '2',
+        '-ar', '48000',
+        '-max_muxing_queue_size', '1024',
+        '-f', 'hls',
+        '-hls_time', '$_segmentSeconds',
+        '-hls_list_size', '$_listSize',
+        // MPEG-TS segments. fMP4 was tried but the "Stream TV" Default Media
+        // Receiver refuses to render it (loads init + a few fragments then
+        // black-screens, regardless of codec/profile). TS is the only format
+        // this receiver actually plays. program_date_time gives absolute time
+        // anchors to help its demuxer align audio/video.
+        '-hls_flags',
+        // After a restart, carry on with the segment numbers the receiver
+        // already knows. Starting over at 0 confuses it.
+        '${resume ? 'append_list+' : ''}'
+            'delete_segments+omit_endlist+independent_segments+program_date_time',
+        '-hls_segment_type', 'mpegts',
+        '-hls_allow_cache', '0',
+        // Keep a few more than the list shows, for a receiver that is late.
+        '-hls_delete_threshold', '4',
+        '-hls_segment_filename', 'seg_%d.ts',
+        'live.m3u8',
+      ];
+
+  Future<bool> _startFfmpeg() async {
+    final Process process;
+    try {
+      final launched = await _launchFfmpeg(
+        _ffmpegArgs(resume: _ffmpegRestarts > 0),
+        _dir!.path,
+      );
+      if (launched == null) {
+        AppLogger.error('HLS proxy: ffmpeg binary not found — cannot cast');
+        return false;
+      }
+      process = launched;
+    } catch (e) {
+      AppLogger.error('HLS proxy: ffmpeg launch failed — $e');
+      return false;
+    }
+    if (_isClosed) {
+      process.kill(ProcessSignal.sigkill);
+      return false;
+    }
+
+    _ffmpeg = process;
+    _ffmpegAge
+      ..reset()
+      ..start();
+    AppLogger.info('HLS proxy: ffmpeg started');
+
+    // stdout is unused but must be drained so the process never blocks on a
+    // full pipe. Writing to a process that has died reports an error on `done`.
+    unawaited(process.stdout.drain<void>().catchError((_) {}));
+    unawaited(process.stdin.done.then<void>((_) {}, onError: (_) {}));
+    process.stderr
+        .transform(const SystemEncoding().decoder)
+        .transform(const LineSplitter())
+        .where((line) => line.trim().isNotEmpty)
+        .listen((line) => AppLogger.info('HLS proxy: ffmpeg: ${line.trim()}'));
+
+    unawaited(process.exitCode.then((code) {
+      if (_isClosed || !identical(_ffmpeg, process)) return;
+      AppLogger.warning('HLS proxy: ffmpeg exited (code=$code)');
+      _ffmpeg = null;
+      _restartFfmpeg();
+    }));
+    return true;
+  }
+
+  Future<void> _restartFfmpeg() async {
+    if (_ffmpegAge.elapsed >= _timing.healthy) _ffmpegRestarts = 0;
+    if (_ffmpegRestarts >= _maxFfmpegRestarts) {
+      return _fail('ffmpeg crashed $_maxFfmpegRestarts times');
+    }
+    _ffmpegRestarts++;
+    AppLogger.info('HLS proxy: Restarting ffmpeg (attempt $_ffmpegRestarts)');
+    await _pause(const Duration(milliseconds: 500));
+    if (_isClosed) return;
+    if (!await _startFfmpeg()) await _fail('ffmpeg could not be restarted');
+  }
+
+  void _killFfmpeg() {
+    final process = _ffmpeg;
+    _ffmpeg = null;
+    process?.kill(ProcessSignal.sigkill);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Upstream fetch (Dart owns the socket: TLS, redirects, reconnect)
+  // ---------------------------------------------------------------------------
+
+  Future<void> _fetchLoop() async {
+    var failures = 0;
+
+    while (!_isClosed) {
+      final ffmpeg = _ffmpeg;
+      if (ffmpeg == null) {
+        // ffmpeg is restarting
+        await _pause(const Duration(milliseconds: 300));
+        continue;
+      }
+
+      // One client per attempt. Closing it is the only way to be sure that every
+      // connection it has opened is gone, also those after a redirect. The
+      // provider would count them and refuse the next one.
+      final client = _client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 10);
+      try {
+        final address = Uri.parse(url);
+        final request = await client.getUrl(address);
+        if (_isClosed) return;
+        request.followRedirects = true;
+        request.maxRedirects = 5;
+        request.headers.set(HttpHeaders.userAgentHeader, _userAgent);
+        final response = await request.close().timeout(_timing.answer);
+
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          isRefused = false;
+          throw HttpException('status ${response.statusCode}');
+        }
+        if (response.redirects.isNotEmpty) {
+          _gate.learn(address);
+        } else if (_gate.isNotice(address)) {
+          // Not the channel, but a video that says so. Keep it off the TV.
+          isRefused = true;
+          throw const HttpException('all connections are in use');
+        }
+        isRefused = false;
+        AppLogger.info('HLS proxy: Upstream connected');
+
+        // addStream honors backpressure and leaves stdin open when the stream
+        // ends, so the same ffmpeg survives reconnects.
+        var receivedAny = false;
+        await ffmpeg.stdin.addStream(_untilBroken(response).map((data) {
+          receivedAny = true;
+          _bytesSinceOutput += data.length;
+          return data;
+        }));
+        if (_isClosed) return;
+        AppLogger.warning('HLS proxy: Upstream ended — reconnecting');
+        failures = receivedAny ? 0 : failures + 1;
+      } catch (e) {
+        if (_isClosed) return;
+        AppLogger.error('HLS proxy: Upstream/pipe error — $e; reconnecting');
+        failures++;
+      } finally {
+        client.close(force: true);
+      }
+      await _pause(
+          failures == 0 ? _timing.retry ~/ 2 : _timing.retry * min(failures, 5));
+    }
+  }
+
+  /// The body of [response] up to the point where it ends, breaks or goes
+  /// silent.
+  ///
+  /// All three have to look like a normal end. An error passed into a process's
+  /// stdin closes it, and ffmpeg quits.
+  Stream<List<int>> _untilBroken(Stream<List<int>> response) => response
+      .timeout(_timing.stall, onTimeout: (sink) {
+        AppLogger.warning('HLS proxy: Upstream went silent');
+        sink.close();
+      })
+      .transform(StreamTransformer.fromHandlers(
+        handleError: (error, _, sink) {
+          AppLogger.warning('HLS proxy: Upstream broke off — $error');
+          sink.close();
+        },
+      ));
+
+  // ---------------------------------------------------------------------------
+  // Readiness
+  // ---------------------------------------------------------------------------
+
+  Future<bool> _waitForManifest(Directory dir) async {
+    final manifest = File('${dir.path}/live.m3u8');
+    final waited = Stopwatch()..start();
+
+    while (waited.elapsed < _timing.ready && !_isClosed) {
+      try {
+        if (await manifest.exists()) {
+          final text = await manifest.readAsString();
+          if (_segmentRefPattern.allMatches(text).length >=
+              _timing.startSegments) {
+            return !_isClosed;
+          }
+        }
+      } catch (_) {
+        // manifest mid-write; retry
+      }
+      await _pause(const Duration(milliseconds: 250));
+    }
+    return false;
+  }
+
+  // ---------------------------------------------------------------------------
+  // HTTP serving
+  // ---------------------------------------------------------------------------
+
+  void _addCorsHeaders(HttpResponse response) {
+    response.headers
+      ..set('Access-Control-Allow-Origin', '*')
+      ..set('Access-Control-Allow-Methods', 'GET, OPTIONS')
+      ..set('Access-Control-Allow-Headers',
+          'Content-Type, Range, User-Agent, X-Requested-With, '
+          'If-Modified-Since, Cache-Control')
+      ..set('Access-Control-Expose-Headers', 'Content-Length, Content-Range');
+  }
+
+  Future<void> _handleRequest(HttpRequest request) async {
+    final path = request.uri.path;
+
+    if (request.method == 'OPTIONS') {
+      _addCorsHeaders(request.response);
+      request.response
+        ..statusCode = HttpStatus.noContent
+        ..close();
+      return;
+    }
+
+    final from = request.connectionInfo?.remoteAddress.address ?? '?';
+    AppLogger.debug('HLS proxy: ${request.method} $path from $from');
+
+    if (path == '/live.m3u8') {
+      await _serveFile(
+        request,
+        'live.m3u8',
+        ContentType('application', 'x-mpegurl'),
+        cacheControl: 'no-cache, no-store',
+      );
+    } else if (_segmentPattern.hasMatch(path)) {
+      await _serveFile(
+        request,
+        path.substring(1), // strip leading '/'
+        ContentType('video', 'mp2t'),
+        cacheControl: 'no-cache',
+      );
+    } else {
+      request.response
+        ..statusCode = HttpStatus.notFound
+        ..close();
+    }
+  }
+
+  /// ffmpeg writes this tag only for low latency streams.
+  static Uint8List _withHoldBack(Uint8List playlist) => utf8.encode(
+        utf8.decode(playlist).replaceFirst(
+              '#EXTM3U',
+              '#EXTM3U\n#EXT-X-SERVER-CONTROL:HOLD-BACK=$_holdBackSeconds.0',
+            ),
+      );
+
+  Future<void> _serveFile(
+    HttpRequest request,
+    String name,
+    ContentType contentType, {
+    required String cacheControl,
+  }) async {
+    final dir = _dir;
+    if (dir == null || _isClosed) {
+      request.response
+        ..statusCode = HttpStatus.serviceUnavailable
+        ..close();
+      return;
+    }
+
+    final file = File('${dir.path}/$name');
+    Uint8List bytes;
+    try {
+      if (!await file.exists()) {
+        request.response
+          ..statusCode = HttpStatus.notFound
+          ..close();
+        return;
+      }
+      bytes = await file.readAsBytes();
+      if (name == 'live.m3u8') bytes = _withHoldBack(bytes);
+    } catch (_) {
+      try {
+        request.response
+          ..statusCode = HttpStatus.notFound
+          ..close();
+      } catch (_) {}
+      return;
+    }
+
+    try {
+      _addCorsHeaders(request.response);
+      request.response
+        ..headers.contentType = contentType
+        ..headers.set('Cache-Control', cacheControl)
+        ..headers.contentLength = bytes.length
+        ..add(bytes);
+      await request.response.close();
+    } catch (_) {
+      // Receiver aborted the download — normal during channel switches.
+    }
   }
 }

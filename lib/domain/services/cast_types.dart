@@ -59,6 +59,21 @@ enum CastPlaybackState {
   stopped,
 }
 
+/// Why a cast that was asked for is not playing.
+enum CastFailure {
+  /// The channel sends nothing, or stopped sending.
+  channelUnavailable,
+
+  /// The TV refused the stream or never started it.
+  notPlaying,
+
+  /// Other devices use all connections of the account.
+  noConnection,
+
+  /// Someone has stopped it with the TV's remote or another phone.
+  stoppedOnTv,
+}
+
 /// Cast session state.
 class CastSessionState {
   final bool isConnected;
@@ -69,6 +84,9 @@ class CastSessionState {
   final double volume;
   final bool isMuted;
 
+  /// Set when the last cast failed, until the next one is started.
+  final CastFailure? failure;
+
   const CastSessionState({
     this.isConnected = false,
     this.connectedDevice,
@@ -77,6 +95,7 @@ class CastSessionState {
     this.duration,
     this.volume = 1.0,
     this.isMuted = false,
+    this.failure,
   });
 
   CastSessionState copyWith({
@@ -88,6 +107,8 @@ class CastSessionState {
     double? volume,
     bool? isMuted,
     bool clearDevice = false,
+    CastFailure? failure,
+    bool clearFailure = false,
   }) {
     return CastSessionState(
       isConnected: isConnected ?? this.isConnected,
@@ -98,6 +119,7 @@ class CastSessionState {
       duration: duration ?? this.duration,
       volume: volume ?? this.volume,
       isMuted: isMuted ?? this.isMuted,
+      failure: clearFailure ? null : (failure ?? this.failure),
     );
   }
 }
@@ -115,6 +137,9 @@ abstract class ICastService {
   Future<bool> connect(CastDeviceInfo device);
   Future<void> disconnect();
   Future<bool> castMedia(CastMediaInfo media);
+
+  /// Stop serving a TV whose session is gone. Does nothing while connected.
+  Future<void> releaseStream();
   Future<void> play();
   Future<void> pause();
   Future<void> stop();

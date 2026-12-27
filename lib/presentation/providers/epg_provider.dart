@@ -8,6 +8,7 @@ import '../../data/repositories/epg_repository.dart';
 import '../../core/errors/exceptions.dart';
 import '../../core/utils/logger.dart';
 import 'playlist_provider.dart';
+import 'today_provider.dart';
 
 /// EPG repository provider
 final epgRepositoryProvider = Provider<EpgRepository>((ref) {
@@ -143,22 +144,6 @@ final epgRefreshIntervalProvider = NotifierProvider<EpgRefreshIntervalNotifier, 
   EpgRefreshIntervalNotifier.new,
 );
 
-/// Current program for a channel
-final currentProgramProvider = FutureProvider.family<EpgProgram?, String>(
-  (ref, channelId) async {
-    final repo = ref.watch(epgRepositoryProvider);
-    return repo.getCurrentProgram(channelId);
-  },
-);
-
-/// Programs for a channel (next 24 hours)
-final channelProgramsProvider = FutureProvider.family<List<EpgProgram>, String>(
-  (ref, channelId) async {
-    final repo = ref.watch(epgRepositoryProvider);
-    return repo.getProgramsForChannel(channelId);
-  },
-);
-
 /// EPG manager for fetching and refreshing
 final epgManagerProvider = Provider<EpgManager>((ref) {
   final manager = EpgManager(ref);
@@ -257,7 +242,7 @@ class EpgManager {
                   t.id.equals(guide.playlistId) & t.epgUrl.equals(guide.url)))
             .write(PlaylistsCompanion(epgUpdatedAt: Value(DateTime.now())));
       }
-      _ref.invalidate(epgGridDataProvider);
+      _ref.read(guideChangesProvider.notifier).reload();
       _lastFailure = null;
       AppLogger.info('EPG updated: ${result.programs} programs');
     } catch (e) {
@@ -339,12 +324,3 @@ class EpgManager {
     }
   }
 }
-
-/// EPG programs for time range (for EPG grid view)
-final epgGridDataProvider = FutureProvider.family<
-    Map<String, List<EpgProgram>>, ({DateTime from, DateTime to})>(
-  (ref, range) async {
-    final repo = ref.watch(epgRepositoryProvider);
-    return repo.getProgramsForTimeRange(range.from, range.to);
-  },
-);

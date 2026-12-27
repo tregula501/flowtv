@@ -1,5 +1,51 @@
 import 'package:flutter/material.dart';
 
+import '../../core/themes/flow_colors.dart';
+import '../../data/datasources/local/drift/app_database.dart' show Channel;
+import '../../domain/entities/sport_event.dart' show League;
+import '../../domain/services/event_names.dart';
+import 'today/event_labels.dart';
+
+/// In place of the logo of a [channel] that has none: its initials or, if it is
+/// only there for events, the sport. "NBA 01" and "NFL 02" have the same
+/// initials, and there can be hundreds of them.
+class ChannelPlaceholder extends StatelessWidget {
+  const ChannelPlaceholder({
+    super.key,
+    required this.channel,
+    required this.fontSize,
+  });
+
+  final Channel channel;
+
+  /// Of the initials. The icon goes by it as well.
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(8);
+    if (!isEventChannel(channel.name, guideId: channel.epgId)) {
+      return ChannelLetterAvatar(
+        name: channel.name,
+        borderRadius: radius,
+        fontSize: fontSize,
+      );
+    }
+    final league = leagueNamedIn(channel.name) ??
+        leagueNamedIn(channel.group ?? '') ??
+        League.other;
+    return Container(
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: FlowColors.of(context).logoPlate,
+        borderRadius: radius,
+      ),
+      // The plate is dark in both themes.
+      child: Icon(leagueIcon(league), size: fontSize * 1.5, color: Colors.white60),
+    );
+  }
+}
+
 /// Colored initials tile shown when a channel has no logo (or the logo URL
 /// fails to load). Far less "broken-looking" than a generic TV icon.
 ///

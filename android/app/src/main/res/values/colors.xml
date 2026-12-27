@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The page color of the dark theme, which is the default whatever the
+         device is set to. Anything brighter flashes at the start. -->
+    <color name="launch_background">#0F0F0F</color>
+</resources>

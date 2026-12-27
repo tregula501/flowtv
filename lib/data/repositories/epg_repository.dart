@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 
+import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -17,6 +19,11 @@ typedef ProgressCallback = void Function(int current, int total, String phase);
 
 /// What a guide download has stored: how many programs, and for which channels.
 typedef EpgImport = ({int programs, Set<String> epgIds});
+
+/// The channels that have something in the guide, by guide id: when the last
+/// program is over, and a number that is the same for two channels if the times
+/// of all their programs are.
+typedef EpgCoverage = Map<String, ({int times, DateTime until})>;
 
 /// Repository for EPG data operations
 class EpgRepository {
@@ -80,7 +87,7 @@ class EpgRepository {
     progress.send([0, 100, 'Downloading EPG...']);
 
     final parser = XmltvParser();
-    final List<XmltvProgram> programs;
+    final List<XmltvProgram> parsed;
     var epgIds = <String>{};
     try {
       final result = await parser.parseFromUrl(
@@ -92,10 +99,15 @@ class EpgRepository {
           return wanted;
         },
       );
-      programs = result.programs;
+      parsed = result.programs;
     } finally {
       parser.close();
     }
+    // Some guides have programs that end before they start.
+    final programs = [
+      for (final program in parsed)
+        if (program.endTime.isAfter(program.startTime)) program,
+    ];
     final total = programs.length;
 
     AppLogger.info('Parsed $total EPG programs, starting differential upsert...');
@@ -144,8 +156,9 @@ class EpgRepository {
       progress.send([processed, total, 'Updating programs...']);
     }
 
-    // Clean up programs that are over, or belong to no channel any more
-    final deleted = await _deleteUnneeded(db);
+    // Clean up programs that are over, belong to no channel any more, or have
+    // been moved to another time
+    final deleted = await _deleteUnneeded(db) + await _deleteReplaced(db, programs);
     if (deleted > 0) {
       AppLogger.info('EPG: Cleaned up $deleted stale programs');
       await _reclaimSpace(db);
@@ -176,6 +189,53 @@ class EpgRepository {
       deleted += count;
       if (count < portion) return deleted;
     }
+  }
+
+  /// Remove what an earlier download has stored for the same time as [programs],
+  /// and is not a part of them any more.
+  ///
+  /// A program is replaced by one with the same start. If a game begins ten
+  /// minutes later than planned, both would be on at the same time.
+  static Future<int> _deleteReplaced(
+    AppDatabase db,
+    List<XmltvProgram> programs,
+  ) async {
+    int seconds(DateTime time) => time.millisecondsSinceEpoch ~/ 1000;
+
+    final listed = <String, ({Set<int> starts, int from, int to})>{};
+    for (final program in programs) {
+      final start = seconds(program.startTime);
+      final end = seconds(program.endTime);
+      final known = listed[program.channelId];
+      listed[program.channelId] = known == null
+          ? (starts: {start}, from: start, to: end)
+          : (
+              starts: known.starts..add(start),
+              from: min(known.from, start),
+              to: max(known.to, end),
+            );
+    }
+
+    final stored = db.epgPrograms;
+    final rows = await (db.selectOnly(stored)
+          ..addColumns(
+              [stored.id, stored.channelId, stored.startTime, stored.endTime]))
+        .get();
+    final replaced = <int>[];
+    for (final row in rows) {
+      final guide = listed[row.read(stored.channelId)];
+      if (guide == null) continue;
+      final start = seconds(row.read(stored.startTime)!);
+      final isAtThatTime =
+          start < guide.to && seconds(row.read(stored.endTime)!) > guide.from;
+      if (isAtThatTime && !guide.starts.contains(start)) {
+        replaced.add(row.read(stored.id)!);
+      }
+    }
+    for (final ids in replaced.slices(5000)) {
+      await (db.delete(stored)..where((t) => t.id.isIn(ids))).go();
+    }
+    return replaced.length;
   }
 
   /// How long programs stay in the guide after they ended.
@@ -226,81 +286,77 @@ class EpgRepository {
     }
   }
 
-  /// Get programs for a channel
-  Future<List<EpgProgram>> getProgramsForChannel(
-    String channelId, {
-    DateTime? from,
-    DateTime? to,
-  }) async {
-    final now = DateTime.now();
-    final startTime = from ?? now.subtract(const Duration(hours: 2));
-    final endTime = to ?? now.add(const Duration(hours: 24));
-
-    return (_db.select(_db.epgPrograms)
-          ..where((t) =>
-              t.channelId.equals(channelId) &
-              t.startTime.isBiggerThanValue(startTime) &
-              t.endTime.isSmallerThanValue(endTime),)
-          ..orderBy([(t) => OrderingTerm.asc(t.startTime)]))
-        .get();
-  }
-
-  /// Get current program for a channel
-  Future<EpgProgram?> getCurrentProgram(String channelId) async {
-    final now = DateTime.now();
-
-    return (_db.select(_db.epgPrograms)
-          ..where((t) =>
-              t.channelId.equals(channelId) &
-              t.startTime.isSmallerThanValue(now) &
-              t.endTime.isBiggerThanValue(now),))
-        .getSingleOrNull();
-  }
-
-  /// Get next program for a channel
-  Future<EpgProgram?> getNextProgram(String channelId) async {
-    final now = DateTime.now();
-
-    return (_db.select(_db.epgPrograms)
-          ..where((t) =>
-              t.channelId.equals(channelId) &
-              t.startTime.isBiggerThanValue(now),)
-          ..orderBy([(t) => OrderingTerm.asc(t.startTime)])
-          ..limit(1))
-        .getSingleOrNull();
-  }
-
-  /// Get all programs for a time range (for EPG grid)
+  /// The programs between two times by the guide id of their channel, sorted by
+  /// start time. Includes those that go on beyond [from] or [to], but none
+  /// shorter than [atLeast].
+  ///
+  /// Read in a worker isolate: there can be tens of thousands, and turning them
+  /// into objects would stop the app for a moment, in the middle of scrolling.
   Future<Map<String, List<EpgProgram>>> getProgramsForTimeRange(
     DateTime from,
-    DateTime to,
-  ) async {
-    final programs = await (_db.select(_db.epgPrograms)
-          ..where((t) =>
-              t.startTime.isSmallerThanValue(to) &
-              t.endTime.isBiggerThanValue(from),)
-          ..orderBy([
-            (t) => OrderingTerm.asc(t.channelId),
-            (t) => OrderingTerm.asc(t.startTime),
-          ]))
-        .get();
+    DateTime to, {
+    Duration atLeast = const Duration(seconds: 1),
+  }) =>
+      _db.computeWithDatabase(
+        connect: AppDatabase.fromConnection,
+        computation: _makeProgramQuery(from, to, atLeast),
+      );
 
-    final grouped = <String, List<EpgProgram>>{};
-    for (final program in programs) {
-      grouped.putIfAbsent(program.channelId, () => []).add(program);
-    }
+  /// In a scope of its own, see [_makeComputation].
+  static Future<Map<String, List<EpgProgram>>> Function(AppDatabase)
+      _makeProgramQuery(DateTime from, DateTime to, Duration atLeast) {
+    return (db) async {
+      final programs = await (db.select(db.epgPrograms)
+            ..where((t) =>
+                t.startTime.isSmallerThanValue(to) &
+                t.endTime.isBiggerThanValue(from) &
+                (t.endTime.unixepoch - t.startTime.unixepoch)
+                    .isBiggerOrEqualValue(atLeast.inSeconds))
+            ..orderBy([
+              (t) => OrderingTerm.asc(t.channelId),
+              (t) => OrderingTerm.asc(t.startTime),
+            ]))
+          .get();
 
-    return grouped;
+      final grouped = <String, List<EpgProgram>>{};
+      for (final program in programs) {
+        grouped.putIfAbsent(program.channelId, () => []).add(program);
+      }
+      return grouped;
+    };
   }
 
-  /// Clear all EPG data
-  Future<void> clearEpg() async {
-    await _db.delete(_db.epgPrograms).go();
-  }
+  /// Which channels have a program that ends after [time].
+  Future<EpgCoverage> getCoverage(DateTime time) => _db.computeWithDatabase(
+        connect: AppDatabase.fromConnection,
+        computation: _makeCoverageQuery(time),
+      );
 
-  /// Get EPG program count
-  Future<int> getProgramCount() async {
-    final count = await _db.epgPrograms.count().getSingle();
-    return count;
+  /// In a scope of its own, see [_makeComputation].
+  static Future<EpgCoverage> Function(AppDatabase) _makeCoverageQuery(
+    DateTime time,
+  ) {
+    return (db) async {
+      final programs = db.epgPrograms;
+      final until = programs.endTime.max();
+      final times = (programs.startTime.unixepoch * const Constant(31) +
+              programs.endTime.unixepoch)
+          .sum();
+      final rows = await (db.selectOnly(programs)
+            ..addColumns([programs.channelId, until, times])
+            ..where(programs.endTime.isBiggerThanValue(time) &
+                programs.endTime.isBiggerThan(programs.startTime) &
+                programs.title.trim().equals('').not())
+            ..groupBy([programs.channelId]))
+          .get();
+
+      return {
+        for (final row in rows)
+          row.read(programs.channelId)!: (
+            times: row.read(times)!,
+            until: row.read(until)!,
+          ),
+      };
+    };
   }
 }
