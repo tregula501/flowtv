@@ -701,6 +701,52 @@ void main() {
       expect(fillOf(_movies), FlowColors.dark.selected);
       expect(fillOf(_espn), Colors.transparent);
     });
+
+    testGuide('and so is its program that is on now', (tester) async {
+      final container = await _pump(tester);
+      List<String> marked() => [
+            for (final element in find.byType(GridBlock).evaluate())
+              if (element.widget case final GridBlock block
+                  when block.border.color == FlowColors.dark.accent &&
+                      block.border.width == 2)
+                element.findAncestorWidgetOfExactType<GridProgram>()!.entry.title,
+          ];
+      expect(marked(), isEmpty);
+      container.read(currentChannelProvider.notifier).select(_espn.channel);
+      await tester.pump();
+      expect(marked(), ['Game Night']);
+      _clockOf(container).set(_at(21, 1));
+      await tester.pump();
+      expect(marked(), ['SportsCenter']);
+
+      // Where the keyboard is matters more.
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      expect(marked(), isEmpty);
+    });
+
+    testGuide('a short tap can be seen, and works at once', (tester) async {
+      final container = await _pump(tester);
+      Iterable<String> pressed() => tester
+          .widgetList<GridProgram>(find.byType(GridProgram))
+          .where((program) => program.isPressed)
+          .map((program) => program.entry.title);
+
+      final finger =
+          await tester.startGesture(tester.getCenter(find.text('City Report')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(pressed(), isEmpty, reason: 'it may be a swipe');
+      await finger.up();
+      expect(_watched(container), [_news.channel.id]);
+      await tester.pump();
+      expect(pressed(), ['City Report']);
+      await tester.pump(const Duration(milliseconds: 90));
+      expect(pressed(), ['City Report']);
+      await tester.pump(const Duration(milliseconds: 10));
+      expect(pressed(), isEmpty);
+    });
   });
 
   group('Thousands of stations', () {

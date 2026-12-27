@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:collection/collection.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/themes/flow_colors.dart';
+import '../../../core/themes/motion.dart';
 import '../../../core/utils/pointers.dart';
 import '../../../domain/entities/guide.dart';
 import '../../providers/today_provider.dart';
@@ -67,6 +70,7 @@ class _GridRowState extends ConsumerState<GridRow> with GridHours {
   /// The start of the program below the mouse, and of the one that is pressed.
   DateTime? _hovered;
   DateTime? _pressed;
+  Timer? _release;
 
   List<GuideEntry> get _entries => widget.entries ?? _noEntries;
 
@@ -95,7 +99,14 @@ class _GridRowState extends ConsumerState<GridRow> with GridHours {
   }
 
   void _press(DateTime? start) {
+    _release?.cancel();
     if (start != _pressed) setState(() => _pressed = start);
+  }
+
+  @override
+  void dispose() {
+    _release?.cancel();
+    super.dispose();
   }
 
   void _open(GuideEntry entry) =>
@@ -178,6 +189,8 @@ class _GridRowState extends ConsumerState<GridRow> with GridHours {
                 phase: phase,
                 left: left,
                 width: width,
+                isStationOf: (channel) => widget.station.channels
+                    .any((other) => other.id == channel?.id),
                 onOpen: () => _open(entry),
                 onShowDetails: () => _showDetails(entry),
                 isPressed: isPressed,
@@ -221,7 +234,8 @@ class _GridRowState extends ConsumerState<GridRow> with GridHours {
               _press(_entryAt(details.localPosition.dx)?.start),
           onTapCancel: () => _press(null),
           onTapUp: (details) {
-            _press(null);
+            // A short tap only begins when it ends, and nobody would see it.
+            _release = Timer(MotionTokens.instant, () => _press(null));
             final entry = _entryAt(details.localPosition.dx);
             if (entry != null) _open(entry);
           },
