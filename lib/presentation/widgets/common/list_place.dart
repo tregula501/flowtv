@@ -20,8 +20,8 @@ class ListSection {
     this.gap = 0,
   });
 
-  /// As [delegate] places the items on a page that is [width] wide, with [margin]
-  /// on both sides.
+  /// As [delegate] places the items on a page that is [width] wide, with a
+  /// [margin] on both sides.
   factory ListSection.grid(
     Object name,
     List<Object> ids, {
@@ -86,8 +86,8 @@ class ListSection {
       gap == other.gap;
 }
 
-/// Where the items of a list are. Told from their number and size alone, because
-/// most of them have never been built.
+/// Where the items of a list are. Told from their number and size alone: most
+/// of them have never been built.
 @immutable
 class ListLayout {
   const ListLayout(this.sections, {this.pinned = 0, this.below = 0});
@@ -165,12 +165,12 @@ class ListLayout {
 
 /// Where the user is in a list.
 ///
-/// When the player opens or closes, or the device is turned, the list gets other
-/// columns, and at the same offset there is something else. So one item stays at
-/// its height on the screen: the one that was pressed, or else the one that is
-/// playing, or else the first one in sight. It is the same one until the user
-/// scrolls, so that whoever drags the edge of the player back and forth ends
-/// where it began.
+/// When the player opens or closes, or the device is turned, the list gets
+/// other columns, and something else is at the same offset. So one item stays
+/// at its height on the screen: the one that was pressed, or else the one that
+/// is playing, or else the first one in sight. It is the same one until the
+/// user scrolls, so that whoever drags the edge of the player back and forth
+/// ends where it began.
 class ListPlace {
   double _offset = 0;
   double get offset => _offset;
@@ -212,7 +212,7 @@ class ListPlace {
     if (_pressed == null) _anchor = null;
   }
 
-  /// The order was changed on purpose. No item is to be followed to its new row.
+  /// The order was changed on purpose, and no item is to be followed.
   void forget() => _layout = _pressed = _anchor = null;
 
   void startAtTop() {
@@ -227,13 +227,14 @@ class ListPlace {
     _viewport = viewport;
   }
 
-  /// The list has other rows now. Goes to where the user sees the same as before.
+  /// The list has other rows now. Goes to where the same is in sight.
   void follow(ListLayout layout, {required double viewport}) {
     final before = _layout;
     if (before != null && !layout._isLike(before)) {
       if (_anchor == null || layout.placeOf(_anchor!.item) == null) {
         // If only the order is another one, there is nothing to make up for.
-        final item = layout._hasShapeOf(before) ? null : _choose(before, layout);
+        final item =
+            layout._hasShapeOf(before) ? null : _choose(before, layout);
         _anchor = item == null
             ? null
             : (item: item, top: before.placeOf(item)!.top - _offset);

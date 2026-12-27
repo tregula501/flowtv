@@ -495,6 +495,28 @@ void main() {
       expect(tester.getTopLeft(card(42)).dy, moreOrLessEquals(top));
     });
 
+    testWidgets('nor for one that was playing until the player closed',
+        (tester) async {
+      final container = await _pump(
+        tester,
+        const _NextToPlayer(child: TodayView()),
+        overrides: todayOverrides(events: _busyDay),
+      );
+      final player = container.read(currentChannelProvider.notifier)
+        ..select(_busyDay.first.feeds.first.channel);
+      await tester.pump();
+      position(tester).jumpTo(1500);
+      await tester.pump();
+      // From the list next to the video, so nothing is pressed here.
+      player.select(_busyDay[27].feeds.first.channel);
+      await tester.pump();
+      final top = tester.getTopLeft(card(27)).dy;
+      player.select(null);
+      await tester.pump();
+      expect(position(tester).pixels, isNot(moreOrLessEquals(1500)));
+      expect(tester.getTopLeft(card(27)).dy, moreOrLessEquals(top));
+    });
+
     testWidgets('starts over with another league', (tester) async {
       final container = await _pump(
         tester,
@@ -666,7 +688,8 @@ void main() {
       final sixth = tester.getCenter(find.text('Visitors 6'));
       await tester.tapAt(sixth);
       await tester.pump(const Duration(milliseconds: 100));
-      final moved = tester.getRect(find.widgetWithText(EventCard, 'Visitors 6'));
+      final moved =
+          tester.getRect(find.widgetWithText(EventCard, 'Visitors 6'));
       expect(moved.contains(sixth), isFalse);
       await tester.tapAt(sixth);
       await tester.pump(const Duration(milliseconds: 100));

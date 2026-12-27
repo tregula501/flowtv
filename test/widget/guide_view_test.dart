@@ -1156,7 +1156,9 @@ void main() {
     const table = Size(576, 1200);
     const list = Size(368, 1200);
 
-    final stations = [for (var i = 0; i < 60; i++) testStation(100 + i, 'TV $i')];
+    final stations = [
+      for (var i = 0; i < 60; i++) testStation(100 + i, 'TV $i'),
+    ];
 
     /// Every fifth station has nothing now, and comes last in the list.
     FakeEpgRepository repository() => FakeEpgRepository([
@@ -1189,7 +1191,8 @@ void main() {
           .read(currentChannelProvider.notifier)
           .select(playing == null ? null : stations[playing].channel);
       await tester.pump();
-      expect(find.byType(size == table ? GuideGrid : GuideList), findsOneWidget);
+      expect(
+          find.byType(size == table ? GuideGrid : GuideList), findsOneWidget);
     }
 
     testGuide('keep the station that is playing, or the first one in sight',

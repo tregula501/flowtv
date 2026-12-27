@@ -281,8 +281,8 @@ DateTime _pieceAt(DateTime time) {
 }
 
 /// How to let go of the pieces that stay while nobody looks at the guide, by
-/// their start: the one that is on now and the one after it. With them, the guide
-/// is complete when it is opened again.
+/// their start: the one that is on now and the one after it. With them, the
+/// guide is complete when it is opened again.
 final _keptPiecesProvider = Provider((ref) => <DateTime, void Function()>{});
 
 final _pieceProvider = FutureProvider.autoDispose

@@ -189,8 +189,8 @@ class _TableState extends ConsumerState<_Table> {
     });
   }
 
-  /// The table may start with the station that a list has shown last. After that,
-  /// only the user moves it.
+  /// The table may start with the station that a list has shown last. After
+  /// that, only the user moves it.
   void _placeRows(List<GuideStation> stations) {
     final rows = guideRows(
       stations,

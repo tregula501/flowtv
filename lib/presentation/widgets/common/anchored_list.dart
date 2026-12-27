@@ -6,8 +6,8 @@ import '../../providers/channel_provider.dart';
 import '../today/feed_bar.dart' show DoubleClickFilter;
 import 'list_place.dart';
 
-/// Goes up when the open page is pressed again where one changes pages. Its list
-/// goes to the top then.
+/// Goes up when the page that is open is pressed again, in the sidebar or in the
+/// bar at the bottom. Its list goes to the top then.
 class PageTopNotifier extends Notifier<int> {
   final _clicks = DoubleClickFilter();
 
@@ -73,9 +73,8 @@ class _AnchoredListState extends ConsumerState<AnchoredList> {
 
   /// Before the list is laid out, so that it is right in the same frame.
   ScrollController _arrange(BoxConstraints constraints) {
-    final before = _controller;
-    final position =
-        before != null && before.hasClients ? before.position : null;
+    final known = _controller;
+    final position = known?.positions.singleOrNull;
     // Not always told by the listener: the list may have got shorter.
     if (position != null) _place.scrollTo(position.pixels);
 
@@ -87,7 +86,7 @@ class _AnchoredListState extends ConsumerState<AnchoredList> {
         position?.correctBy(_place.offset - position.pixels);
       }
     }
-    if (before != null) return before;
+    if (known != null) return known;
     final controller = _controller = ScrollController(
       initialScrollOffset: _place.offset,
       keepScrollOffset: false,

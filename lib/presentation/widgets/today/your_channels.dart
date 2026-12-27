@@ -37,8 +37,8 @@ class SliverYourChannels extends ConsumerWidget {
     );
   }
 
-  /// How the cards of [count] channels are laid out. A few get wider ones, for the
-  /// name of the program.
+  /// How the cards of [count] channels are laid out. A few get wider ones, for
+  /// the name of the program.
   static SliverGridDelegate gridIn(BuildContext context, int count) {
     final card = _cardIn(context);
     return MinWidthGridDelegate(

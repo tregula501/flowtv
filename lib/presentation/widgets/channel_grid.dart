@@ -120,6 +120,24 @@ class ChannelGrid extends ConsumerWidget {
     final items = [
       for (final channel in channels) channelItem(channel, onAir.idle),
     ];
+    final grid = GridView.builder(
+      primary: true,
+      padding: const EdgeInsets.all(ListSection.margin),
+      gridDelegate: delegate,
+      itemCount: channels.length,
+      itemBuilder: (context, index) {
+        final channel = channels[index];
+        return ChannelTile(
+          channel: channel,
+          isPlaying: channel.id == currentId,
+          onAir: onAir,
+          onTap: () => press(
+              () => ref.read(watchControllerProvider).watch(channel)),
+          onFavoriteToggle: () => press(() =>
+              ref.read(channelManagerProvider).toggleFavorite(channel.id)),
+        );
+      },
+    );
     return AnchoredList(
       id: 'channels $group',
       layout: (width) => ListLayout(
@@ -137,24 +155,7 @@ class ChannelGrid extends ConsumerWidget {
       playing: () => {
         if (currentId != null) ('channels', currentId),
       },
-      child: GridView.builder(
-        primary: true,
-        padding: const EdgeInsets.all(ListSection.margin),
-        gridDelegate: delegate,
-        itemCount: channels.length,
-        itemBuilder: (context, index) {
-          final channel = channels[index];
-          return ChannelTile(
-            channel: channel,
-            isPlaying: channel.id == currentId,
-            onAir: onAir,
-            onTap: () => press(
-                () => ref.read(watchControllerProvider).watch(channel)),
-            onFavoriteToggle: () => press(() =>
-                ref.read(channelManagerProvider).toggleFavorite(channel.id)),
-          );
-        },
-      ),
+      child: grid,
     );
   }
 }

@@ -260,8 +260,8 @@ class _GridRowState extends ConsumerState<GridRow> with GridHours {
         ),
       );
 
-  /// An empty row would say that the station has nothing. They look like programs,
-  /// so that only the texts are missing.
+  /// An empty row would say that the station has nothing. They look like
+  /// programs, so that only the texts are missing.
   List<Widget> _buildPlaceholders() {
     final colors = FlowColors.of(context);
     final metrics = table.metrics;

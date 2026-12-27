@@ -60,8 +60,8 @@ class GridMover {
   }
 }
 
-/// Where the user has left the guide, for when it comes back after the video was
-/// in fullscreen, or as a list instead of a table.
+/// Where the user has left the guide, for when it comes back after the video
+/// was in fullscreen, or as a list instead of a table.
 class GridPlace {
   /// The time at the left edge. Null as long as the table is where the chosen
   /// time has put it.
@@ -72,8 +72,8 @@ class GridPlace {
 
   final _rows = <(int?, String?), ListPlace>{};
 
-  /// How far the stations were scrolled. Each filter of each playlist has a place
-  /// of its own.
+  /// How far the stations were scrolled. Each filter of each playlist has a
+  /// place of its own.
   ListPlace rowsOf(int? playlistId, String? filter) =>
       _rows.putIfAbsent((playlistId, filter), ListPlace.new);
 }

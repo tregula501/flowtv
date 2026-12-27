@@ -709,7 +709,10 @@ void main() {
               if (element.widget case final GridBlock block
                   when block.border.color == FlowColors.dark.accent &&
                       block.border.width == 2)
-                element.findAncestorWidgetOfExactType<GridProgram>()!.entry.title,
+                element
+                    .findAncestorWidgetOfExactType<GridProgram>()!
+                    .entry
+                    .title,
           ];
       expect(marked(), isEmpty);
       container.read(currentChannelProvider.notifier).select(_espn.channel);

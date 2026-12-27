@@ -16,8 +16,8 @@ import 'channel_provider.dart';
 import 'epg_provider.dart';
 import 'playlist_provider.dart';
 
-/// The time the Today screen goes by. Moves on twice a minute, together with the
-/// clock of the device.
+/// The time the Today screen goes by. Moves on at every full and half minute of
+/// the clock.
 class NowNotifier extends Notifier<DateTime> {
   Timer? _timer;
 
