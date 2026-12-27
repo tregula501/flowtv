@@ -340,5 +340,13 @@
   "closeChannelList": "Close the channel list",
   "recent": "Recent",
   "noRecent": "Nothing watched yet",
-  "moreActions": "More"
+  "moreActions": "More",
+  "channelCount": "{count, plural, =1{1 channel} other{{count} channels}}",
+  "@channelCount": {"placeholders": {"count": {"type": "int"}}},
+  "play": "Play",
+  "pause": "Pause",
+  "mute": "Mute",
+  "unmute": "Unmute",
+  "volume": "Volume",
+  "exitFullscreen": "Exit fullscreen"
 }

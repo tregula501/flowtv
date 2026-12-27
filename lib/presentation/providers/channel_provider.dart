@@ -180,35 +180,56 @@ final searchWordsProvider = Provider<List<String>>((ref) {
   return query.isEmpty ? const [] : query.split(' ');
 });
 
-/// What each channel can be found by: its name and category, the teams that play
-/// on it, and what the guide says is on.
-final _searchTextsProvider = Provider<Map<int, String>>((ref) {
-  final channels = ref.watch(channelsProvider).value ?? const <Channel>[];
-  final events = ref.watch(eventsByChannelProvider);
-  final programs = ref.watch(programsOnNowProvider);
+/// The name and category of each channel, ready to compare. They stay the same
+/// when a channel is watched or gets a star.
+final _namesProvider = Provider<Map<int, String>>((ref) {
+  final listed = ref.watch(channelsProvider
+      .select((stored) => ListedChannels(stored.value ?? const [])));
   return {
-    for (final channel in channels)
-      channel.id: foldText([
-        channel.name,
-        channel.group ?? '',
-        for (final event in events[channel.id] ?? const <SportEvent>[])
-          ...event.teams,
-        programs[channel.epgId]?.title ?? '',
+    for (final channel in listed.channels)
+      channel.id: foldText('${channel.name} ${channel.group ?? ''}'),
+  };
+});
+
+/// The teams that play on each channel, except in games that are long over.
+final _teamsOnChannelProvider = Provider<Map<int, String>>((ref) {
+  ref.watch(nowProvider.select((now) => now.hour));
+  final now = ref.read(nowProvider);
+  return {
+    for (final MapEntry(key: id, value: events)
+        in ref.watch(eventsByChannelProvider).entries)
+      id: foldText([
+        for (final event in events)
+          if (event.end.isAfter(now)) ...event.teams,
       ].join(' ')),
   };
 });
 
+/// What the guide says is on now, by guide id.
+final _titlesOnNowProvider = Provider<Map<String, String>>((ref) => {
+      for (final MapEntry(key: guideId, value: program)
+          in ref.watch(programsOnNowProvider).entries)
+        guideId: foldText(program.title),
+    });
+
 /// The channels to list: those of the selected group or, while the user is
-/// searching, every channel that matches all words.
+/// searching, every channel that matches all words. It can be found by its name
+/// and category, the teams that play on it, and what is on.
 final searchedChannelsProvider = Provider<List<Channel>>((ref) {
   final words = ref.watch(searchWordsProvider);
   if (words.isEmpty) return ref.watch(filteredChannelsProvider);
 
-  final texts = ref.watch(_searchTextsProvider);
+  final channels = ref.watch(channelsProvider).value ?? const <Channel>[];
+  final names = ref.watch(_namesProvider);
+  final teams = ref.watch(_teamsOnChannelProvider);
+  final titles = ref.watch(_titlesOnNowProvider);
+  bool matches(Channel channel) => words.every((word) =>
+      (names[channel.id]?.contains(word) ?? false) ||
+      (teams[channel.id]?.contains(word) ?? false) ||
+      (titles[channel.epgId]?.contains(word) ?? false));
   return [
-    for (final channel
-        in ref.watch(channelsProvider).value ?? const <Channel>[])
-      if (words.every(texts[channel.id]!.contains)) channel,
+    for (final channel in channels)
+      if (matches(channel)) channel,
   ];
 });
 

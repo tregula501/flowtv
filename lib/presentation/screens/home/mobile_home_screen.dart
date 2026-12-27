@@ -1,25 +1,37 @@
-import 'package:cached_network_image/cached_network_image.dart';
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 
+import '../../../core/themes/flow_colors.dart';
+import '../../../core/themes/motion.dart';
 import '../../../data/datasources/local/drift/app_database.dart'
     show Channel, Playlist;
-import '../../providers/playlist_provider.dart';
-import '../../providers/channel_provider.dart';
-import '../../providers/watch_controller.dart';
-import '../../providers/player_provider.dart';
+import '../../../domain/entities/sport_event.dart';
+import '../../../domain/services/event_names.dart';
+import '../../../l10n/app_localizations.dart';
 import '../../providers/cast_provider.dart';
+import '../../providers/channel_provider.dart';
+import '../../providers/player_provider.dart';
+import '../../providers/playlist_provider.dart';
+import '../../providers/today_provider.dart';
+import '../../providers/watch_controller.dart';
 import '../../widgets/add_playlist_dialog.dart';
 import '../../widgets/cast_device_sheet.dart';
-import '../../widgets/channel_letter_avatar.dart';
+import '../../widgets/category_sidebar.dart' show channelCategoriesProvider;
+import '../../widgets/channel_grid.dart';
 import '../../widgets/common/app_error_view.dart';
 import '../../widgets/common/entrance.dart';
 import '../../widgets/common/skeleton.dart';
-import '../../../core/themes/motion.dart';
+import '../../widgets/today/event_labels.dart';
+import '../../widgets/today/event_tile.dart';
+import '../../widgets/today/search_results.dart';
+import '../../widgets/today/your_channels.dart' show ChannelLogo, programDetail;
+import '../epg_guide/epg_guide_screen.dart';
 import '../player/mobile_player_screen.dart';
 import '../settings/settings_screen.dart';
-import '../epg_guide/epg_guide_screen.dart';
-import '../../../l10n/app_localizations.dart';
+import 'today_view.dart';
 
 /// Mobile-optimized home screen for Android/iOS
 class MobileHomeScreen extends ConsumerStatefulWidget {
@@ -29,15 +41,45 @@ class MobileHomeScreen extends ConsumerStatefulWidget {
   ConsumerState<MobileHomeScreen> createState() => _MobileHomeScreenState();
 }
 
+enum _Tab { today, channels, favorites, guide, settings }
+
 class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen> {
-  int _currentIndex = 0;
-  final _searchController = TextEditingController();
-  bool _isSearching = false;
+  _Tab _tab = _Tab.today;
+  late final TextEditingController _searchController;
+  final _searchFocus = FocusNode(debugLabel: 'Search');
+  late bool _isSearching;
+
+  @override
+  void initState() {
+    super.initState();
+    // A foldable phone may have been closed during a search.
+    final query = ref.read(channelSearchQueryProvider);
+    _searchController = TextEditingController(text: query);
+    _isSearching = query.isNotEmpty;
+  }
 
   @override
   void dispose() {
     _searchController.dispose();
+    _searchFocus.dispose();
     super.dispose();
+  }
+
+  void _openSearch() {
+    setState(() => _isSearching = true);
+    // Not autofocus: the keyboard would also come up when the user returns from
+    // a channel to the results.
+    _searchFocus.requestFocus();
+  }
+
+  void _clearSearch() {
+    _searchController.clear();
+    ref.read(channelSearchQueryProvider.notifier).clear();
+  }
+
+  void _closeSearch() {
+    _clearSearch();
+    setState(() => _isSearching = false);
   }
 
   @override
@@ -46,7 +88,7 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen> {
     final playlistsAsync = ref.watch(playlistsProvider);
     final currentChannel = ref.watch(currentChannelProvider);
 
-    // Show fullscreen player when a channel is selected (not just playing —
+    // Show fullscreen player when a channel is selected (not just playing:
     // isPlaying is false during buffering, which would flicker the screen).
     // The switcher fade-throughs between home and player; the constant player
     // key keeps channel switches from re-running the entrance transition.
@@ -81,42 +123,22 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen> {
     AppLocalizations l10n,
     AsyncValue<List<Playlist>> playlistsAsync,
   ) {
+    final colors = FlowColors.of(context);
+    final noPlaylists = playlistsAsync.value?.isEmpty ?? true;
+    final hasOwnAppBar = playlistsAsync.hasValue &&
+        (_tab == _Tab.settings || _tab == _Tab.guide && !noPlaylists);
+
+    BottomNavigationBarItem item(IconData icon, String label) =>
+        BottomNavigationBarItem(icon: Icon(icon), label: label);
+
     return Scaffold(
       key: const ValueKey('mobile-home'),
-      appBar: AppBar(
-        title: _isSearching
-            ? TextField(
-                controller: _searchController,
-                autofocus: true,
-                decoration: InputDecoration(
-                  hintText: l10n.searchChannels,
-                  border: InputBorder.none,
-                  suffixIcon: IconButton(
-                    icon: const Icon(Icons.clear),
-                    onPressed: () {
-                      _searchController.clear();
-                      ref.read(channelSearchQueryProvider.notifier).clear();
-                      setState(() => _isSearching = false);
-                    },
-                  ),
-                ),
-                onChanged: (value) {
-                  ref.read(channelSearchQueryProvider.notifier).setQuery(value);
-                },
-              )
-            : Text(l10n.appTitle),
-        actions: [
-          if (!_isSearching)
-            IconButton(
-              icon: const Icon(Icons.search),
-              onPressed: () => setState(() => _isSearching = true),
-            ),
-        ],
-      ),
+      appBar: hasOwnAppBar ? null : _buildAppBar(l10n),
       body: SafeArea(
-        // Bottom is handled by Scaffold via the BottomNavigationBar; the body
-        // only needs protection from top status bar / cutouts and from
-        // horizontal cutouts on foldables (e.g. ZFold6 inner display).
+        // The app bar and the BottomNavigationBar take care of top and bottom;
+        // the body only needs protection from horizontal cutouts on foldables
+        // (e.g. ZFold6 inner display).
+        top: false,
         bottom: false,
         child: playlistsAsync.when(
           loading: () => const SkeletonList(itemCount: 8),
@@ -128,64 +150,159 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen> {
         ),
       ),
       bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _currentIndex,
+        currentIndex: _tab.index,
         type: BottomNavigationBarType.fixed,
-        onTap: (index) => setState(() => _currentIndex = index),
+        elevation: 0,
+        backgroundColor: colors.bar,
+        selectedItemColor: colors.accent,
+        unselectedItemColor: colors.muted,
+        selectedFontSize: 12,
+        selectedLabelStyle: const TextStyle(fontWeight: FontWeight.w600),
+        onTap: (index) {
+          if (_isSearching) _closeSearch();
+          setState(() => _tab = _Tab.values[index]);
+        },
         items: [
-          BottomNavigationBarItem(
-            icon: const Icon(Icons.live_tv),
-            label: l10n.channels,
-          ),
-          BottomNavigationBarItem(
-            icon: const Icon(Icons.star),
-            label: l10n.favorites,
-          ),
-          BottomNavigationBarItem(
-            icon: const Icon(Icons.schedule),
-            label: l10n.guide,
-          ),
-          BottomNavigationBarItem(
-            icon: const Icon(Icons.settings),
-            label: l10n.settings,
-          ),
+          item(Icons.calendar_today_outlined, l10n.today),
+          item(Icons.grid_view, l10n.channels),
+          item(Icons.star_border, l10n.favorites),
+          item(Icons.schedule, l10n.guide),
+          item(Icons.settings_outlined, l10n.settings),
         ],
+      ),
+    );
+  }
+
+  AppBar _buildAppBar(AppLocalizations l10n) {
+    final title = switch (_tab) {
+      _Tab.today => l10n.today,
+      _Tab.channels => l10n.channels,
+      _Tab.favorites => l10n.favorites,
+      _Tab.guide => l10n.guide,
+      _Tab.settings => l10n.settings,
+    };
+    final canSearch = switch (_tab) {
+      _Tab.today || _Tab.channels || _Tab.favorites => true,
+      _Tab.guide || _Tab.settings => false,
+    };
+    return AppBar(
+      backgroundColor: FlowColors.of(context).bar,
+      scrolledUnderElevation: 0,
+      titleSpacing: _isSearching ? 0 : 16,
+      automaticallyImplyLeading: false,
+      leading: _isSearching
+          ? IconButton(
+              icon: const Icon(Icons.arrow_back),
+              tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+              style: iconButtonStyle(context, size: 48),
+              onPressed: _closeSearch,
+            )
+          : null,
+      title: _isSearching
+          ? _buildSearchField(l10n)
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                if (_tab == _Tab.today) ...[
+                  const SizedBox(width: 10),
+                  const Flexible(child: _Date()),
+                ],
+              ],
+            ),
+      actions: [
+        if (_isSearching)
+          const SizedBox(width: 12)
+        else if (canSearch)
+          IconButton(
+            icon: const Icon(Icons.search),
+            tooltip: l10n.search,
+            style: iconButtonStyle(context, size: 48),
+            onPressed: _openSearch,
+          ),
+      ],
+    );
+  }
+
+  Widget _buildSearchField(AppLocalizations l10n) {
+    // PopScope cannot do this: the app has one around this screen that closes
+    // it, and going back calls all of them.
+    // ignore: deprecated_member_use
+    return WillPopScope(
+      onWillPop: () async {
+        // The player is in front of the results.
+        if (ref.read(currentChannelProvider) != null) return true;
+        _closeSearch();
+        return false;
+      },
+      child: ValueListenableBuilder(
+        valueListenable: _searchController,
+        builder: (context, value, _) => TextField(
+          controller: _searchController,
+          focusNode: _searchFocus,
+          textInputAction: TextInputAction.search,
+          onChanged: ref.read(channelSearchQueryProvider.notifier).setQuery,
+          onTapOutside: (_) => _searchFocus.unfocus(),
+          decoration: InputDecoration(
+            isDense: true,
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            hintText: l10n.searchTeamsAndChannels,
+            hintMaxLines: 1,
+            suffixIconConstraints: const BoxConstraints(minHeight: 44),
+            suffixIcon: value.text.isEmpty
+                ? null
+                : IconButton(
+                    icon: const Icon(Icons.clear),
+                    iconSize: 20,
+                    tooltip: l10n.clear,
+                    style: iconButtonStyle(context, size: 48),
+                    onPressed: _clearSearch,
+                  ),
+          ),
+        ),
       ),
     );
   }
 
   Widget _buildBody(bool noPlaylists) {
     final l10n = AppLocalizations.of(context)!;
+    final hasQuery =
+        ref.watch(channelSearchQueryProvider.select((q) => q.isNotEmpty));
+    final showsResults = _isSearching && hasQuery && !noPlaylists;
     // NOTE: this method is only reached when currentChannel == null (the
     // fullscreen player short-circuits earlier in build()), so no media_kit
-    // Video is ever mounted here — wrapping in an AnimatedSwitcher is safe.
+    // Video is ever mounted here and wrapping in an AnimatedSwitcher is safe.
     final Widget body;
-    switch (_currentIndex) {
-      case 0:
-        body = noPlaylists
-            ? _buildEmptyState(context)
-            : const _MobileChannelList(showFavoritesOnly: false);
-      case 1:
-        body = noPlaylists
-            ? _buildNoPlaylistTab(
-                context,
-                icon: Icons.star_border,
-                message: l10n.addPlaylistForFavorites,
-              )
-            : const _MobileChannelList(showFavoritesOnly: true);
-      case 2:
-        body = noPlaylists
-            ? _buildNoPlaylistTab(
-                context,
-                icon: Icons.schedule,
-                message: l10n.addPlaylistForGuide,
-              )
-            : const EpgGuideScreen();
-      case 3:
-        body = const SettingsScreen();
-      default:
-        body = noPlaylists
-            ? _buildEmptyState(context)
-            : const _MobileChannelList(showFavoritesOnly: false);
+    if (showsResults) {
+      body = const SearchResults(compact: true);
+    } else {
+      body = switch (_tab) {
+        _Tab.today || _Tab.channels when noPlaylists =>
+          _buildEmptyState(context),
+        _Tab.favorites when noPlaylists => _buildNoPlaylistTab(
+            context,
+            icon: Icons.star_border,
+            message: l10n.addPlaylistForFavorites,
+          ),
+        _Tab.guide when noPlaylists => _buildNoPlaylistTab(
+            context,
+            icon: Icons.schedule,
+            message: l10n.addPlaylistForGuide,
+          ),
+        _Tab.today => const TodayView(compact: true),
+        _Tab.channels => const _MobileChannelList(showFavoritesOnly: false),
+        _Tab.favorites => const _MobileChannelList(showFavoritesOnly: true),
+        _Tab.guide => const EpgGuideScreen(),
+        _Tab.settings => const SettingsScreen(),
+      };
     }
 
     return AnimatedSwitcher(
@@ -193,7 +310,10 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen> {
       switchInCurve: MotionTokens.fadeThroughIn,
       switchOutCurve: MotionTokens.fadeThroughOut,
       transitionBuilder: MotionTokens.fadeThrough,
-      child: KeyedSubtree(key: ValueKey(_currentIndex), child: body),
+      child: KeyedSubtree(
+        key: ValueKey<Object>(showsResults ? 'search' : _tab),
+        child: body,
+      ),
     );
   }
 
@@ -275,7 +395,23 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen> {
       builder: (context) => const AddPlaylistDialog(),
     );
   }
+}
 
+/// The date next to the title of the Today tab.
+class _Date extends ConsumerWidget {
+  const _Date();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final locale = AppLocalizations.of(context)!.localeName;
+    final today = ref.watch(nowProvider.select(DateUtils.dateOnly));
+    return Text(
+      DateFormat.MMMEd(locale).format(today),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(color: FlowColors.of(context).muted, fontSize: 12),
+    );
+  }
 }
 
 /// Mobile channel list with categories
@@ -284,242 +420,258 @@ class _MobileChannelList extends ConsumerWidget {
 
   const _MobileChannelList({required this.showFavoritesOnly});
 
+  /// About one screen, see [ChannelGrid].
+  static const _animatedRows = 12;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final l10n = AppLocalizations.of(context)!;
-    final channels = showFavoritesOnly
-        ? ref.watch(favoriteChannelsProvider)
-        : ref.watch(searchedChannelsProvider);
-    final groups = ref.watch(channelGroupsProvider);
-    final selectedGroup = ref.watch(selectedGroupProvider);
-
-    if (channels.isEmpty) {
-      // An empty list only means "no channels" once they have been read.
-      final stored = ref.watch(channelsProvider);
-      if (stored.hasError) {
-        return AppErrorView(
-          message: l10n.failedToLoadChannels,
-          onRetry: () => ref.invalidate(channelsProvider),
-        );
-      }
-      if (stored.isLoading) return const SkeletonList();
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              showFavoritesOnly ? Icons.star_border : Icons.live_tv,
-              size: 64,
-              color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.3),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              showFavoritesOnly ? l10n.noFavorites : l10n.noChannels,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            if (showFavoritesOnly)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  l10n.tapStarToFavorite,
-                  style: Theme.of(context).textTheme.bodyMedium,
-                ),
-              ),
-          ],
-        ),
+    if (showFavoritesOnly) {
+      return _buildList(
+        context,
+        ref,
+        idleLast(ref.watch(favoriteChannelsProvider)),
+        storageKey: 'phone favorites',
       );
     }
 
+    final names = [
+      for (final category in ref.watch(channelCategoriesProvider))
+        category.name,
+    ];
+    // Everything else that can be selected, such as Today, means all channels.
+    final selected = ref.watch(selectedGroupProvider);
+    final group = names.contains(selected) ? selected : null;
+    final channels = group == null
+        ? ref.watch(channelsProvider).value ?? const <Channel>[]
+        : ref.watch(arrangedChannelsProvider);
+
     return Column(
       children: [
-        // Category filter chips (only for channels tab)
-        if (!showFavoritesOnly && groups.isNotEmpty)
-          SizedBox(
-            height: 50,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              children: [
-                _buildFilterChip(
-                  context,
-                  ref,
-                  label: l10n.all,
-                  selected: selectedGroup == null,
-                  index: 0,
-                  onSelected: () =>
-                      ref.read(selectedGroupProvider.notifier).select(null),
-                ),
-                ...groups.asMap().entries.map((entry) => _buildFilterChip(
-                      context,
-                      ref,
-                      label: entry.value,
-                      selected: selectedGroup == entry.value,
-                      index: entry.key + 1,
-                      onSelected: () => ref
-                          .read(selectedGroupProvider.notifier)
-                          .select(entry.value),
-                    )),
-              ],
-            ),
-          ),
-
-        // Channel list with optional recently watched header
+        if (names.isNotEmpty) _CategoryChips(names: names, selected: group),
         Expanded(
-          child: _buildChannelListView(context, ref, channels),
+          child: _buildList(
+            context,
+            ref,
+            channels,
+            storageKey: 'phone channels $group',
+          ),
         ),
       ],
     );
   }
 
-  /// A single category filter chip. Selection still routes through
-  /// [selectedGroupProvider] via [onSelected]; the AnimatedContainer only
-  /// cross-fades the selection background colour (MotionTokens.fast).
-  Widget _buildFilterChip(
+  Widget _buildList(
     BuildContext context,
-    WidgetRef ref, {
-    required String label,
-    required bool selected,
-    required int index,
-    required VoidCallback onSelected,
+    WidgetRef ref,
+    List<Channel> channels, {
+    required String storageKey,
   }) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-      child: AnimatedContainer(
-        duration: MotionTokens.fast,
-        curve: MotionTokens.toggle,
-        decoration: BoxDecoration(
-          color: selected ? scheme.secondaryContainer : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: FilterChip(
-          label: Text(label),
-          selected: selected,
-          backgroundColor: Colors.transparent,
-          selectedColor: Colors.transparent,
-          onSelected: (_) => onSelected(),
-        ),
-      ),
-    ).animatedEntrance(context, index: index);
-  }
-
-  Widget _buildChannelListView(BuildContext context, WidgetRef ref, List<Channel> channels) {
-    final l10n = AppLocalizations.of(context)!;
-    final recentlyWatched = ref.watch(recentlyWatchedChannelsProvider);
-    // Hidden while searching — on a phone it pushes results below the fold.
-    final isSearching = ref.watch(channelSearchQueryProvider).isNotEmpty;
-    final showRecent =
-        !showFavoritesOnly && recentlyWatched.isNotEmpty && !isSearching;
-
+    if (channels.isEmpty) {
+      return NoChannels(
+        placeholder: const SkeletonList(),
+        isFavorites: showFavoritesOnly,
+      );
+    }
+    final onAir = ref.watch(onAirProvider);
     return ListView.builder(
-      itemCount: channels.length + (showRecent ? 1 : 0),
+      key: PageStorageKey(storageKey),
+      itemCount: channels.length,
       itemBuilder: (context, index) {
-        // Recently watched horizontal row as first item
-        if (showRecent && index == 0) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                child: Text(
-                  l10n.recentlyWatched,
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        color: Theme.of(context).colorScheme.primary,
-                      ),
-                ),
-              ),
-              SizedBox(
-                height: 56,
-                child: ListView.builder(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  itemCount: recentlyWatched.length,
-                  itemBuilder: (context, i) {
-                    final channel = recentlyWatched[i];
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: ActionChip(
-                        avatar: channel.logoUrl != null && channel.logoUrl!.isNotEmpty
-                            ? CircleAvatar(
-                                backgroundImage: CachedNetworkImageProvider(channel.logoUrl!),
-                                backgroundColor: Colors.grey.shade800,
-                              )
-                            : ChannelLetterAvatar(
-                                name: channel.name,
-                                size: 24,
-                                fontSize: 9,
-                              ),
-                        label: Text(
-                          channel.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        onPressed: () => _playChannel(context, ref, channel),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              const Divider(height: 1),
-            ],
-          );
-        }
-
-        final channelIndex = showRecent ? index - 1 : index;
-        final channel = channels[channelIndex];
-        return _MobileChannelTile(
-          channel: channel,
-          onTap: () => _playChannel(context, ref, channel),
-          onFavoriteToggle: () {
-            ref.read(channelManagerProvider).toggleFavorite(channel.id);
-          },
-        ).animatedEntrance(context, index: channelIndex);
+        final tile = _MobileChannelTile(channel: channels[index], onAir: onAir);
+        return index < _animatedRows
+            ? tile.animatedEntrance(context, index: index)
+            : tile;
       },
     );
   }
-
-  void _playChannel(BuildContext context, WidgetRef ref, Channel channel) {
-    ref.read(watchControllerProvider).watch(channel);
-  }
 }
 
-/// Mobile channel tile with long-press context menu
-class _MobileChannelTile extends ConsumerWidget {
-  final Channel channel;
-  final VoidCallback onTap;
-  final VoidCallback onFavoriteToggle;
+/// Buttons to see only the channels of one category.
+class _CategoryChips extends ConsumerWidget {
+  const _CategoryChips({required this.names, required this.selected});
 
-  const _MobileChannelTile({
-    required this.channel,
-    required this.onTap,
-    required this.onFavoriteToggle,
-  });
+  final List<String> names;
+
+  /// Null for all channels.
+  final String? selected;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    return ListTile(
-      leading: _buildLogo(),
-      title: Text(
-        channel.name,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-      subtitle: channel.group != null
-          ? Text(
-              channel.group!,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            )
-          : null,
-      trailing: IconButton(
-        icon: Icon(
-          channel.isFavorite ? Icons.star : Icons.star_border,
-          color: channel.isFavorite ? Colors.amber : null,
+    final colors = FlowColors.of(context);
+    final textGrowth = MediaQuery.textScalerOf(context).scale(13) - 13;
+
+    Widget chip(String? group, String label) {
+      final isSelected = group == selected;
+      return FilterChip(
+        label: Text(label),
+        selected: isSelected,
+        showCheckmark: false,
+        labelStyle: TextStyle(
+          color: isSelected
+              ? colors.onSelected
+              : Theme.of(context).colorScheme.onSurface,
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
         ),
-        onPressed: onFavoriteToggle,
+        backgroundColor: Colors.transparent,
+        selectedColor: colors.selected,
+        side: BorderSide(
+          color: isSelected ? colors.selected : colors.controlBorder,
+        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+        visualDensity: VisualDensity.standard,
+        materialTapTargetSize: MaterialTapTargetSize.padded,
+        onSelected: (_) =>
+            ref.read(selectedGroupProvider.notifier).select(group),
+      );
+    }
+
+    return SizedBox(
+      height: 56 + max(0, textGrowth) * 1.5,
+      child: ListView.separated(
+        key: const PageStorageKey('phone categories'),
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        itemCount: names.length + 1,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, index) => Center(
+          child: index == 0
+              ? chip(null, AppLocalizations.of(context)!.all)
+              : chip(names[index - 1], names[index - 1]),
+        ),
       ),
-      onTap: onTap,
-      onLongPress: () => _showContextMenu(context, ref),
+    );
+  }
+}
+
+/// One channel as a row: its logo and name, or the event it is used for. A long
+/// press opens a menu.
+class _MobileChannelTile extends ConsumerWidget {
+  final Channel channel;
+  final OnAir onAir;
+
+  const _MobileChannelTile({required this.channel, required this.onAir});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context)!;
+    final colors = FlowColors.of(context);
+    final event = onAir.eventOf(channel);
+    final slot = eventSlotLabel(channel, event);
+    final program = onAir.programOf(channel);
+    final isIdle = event == null && isIdleSlot(channel.name);
+
+    final String? detail;
+    if (slot != null) {
+      final league = leagueLabel(l10n, event!.league);
+      detail = slot.startsWith(league) ? slot : '$league • $slot';
+    } else if (event != null) {
+      detail = event.title;
+    } else if (program != null) {
+      detail = programDetail(context, channel, program);
+    } else {
+      detail = channel.group;
+    }
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: colors.cardBorder)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: GestureDetector(
+              onLongPress: Feedback.wrapForLongPress(
+                () => _showContextMenu(context, ref),
+                context,
+              ),
+              child: Pressable(
+                onTap: () => ref.read(watchControllerProvider).watch(channel),
+                child: Opacity(
+                  opacity: isIdle ? 0.6 : 1,
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 64),
+                    padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          // Grows with the text, or the time would wrap.
+                          width: MediaQuery.textScalerOf(context).scale(66),
+                          child: slot == null
+                              ? Align(
+                                  alignment: AlignmentDirectional.centerStart,
+                                  child: ChannelLogo(channel: channel),
+                                )
+                              : _buildStart(context, event!),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (slot == null)
+                                Text(
+                                  channel.name,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.35,
+                                  ),
+                                )
+                              else
+                                EventNames(event: event!, fontSize: 15),
+                              if (detail != null)
+                                Text(
+                                  detail,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: colors.muted,
+                                    fontSize: 12,
+                                    height: 1.35,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          FavoriteButton(
+            isFavorite: channel.isFavorite,
+            size: 48,
+            onPressed: () =>
+                ref.read(channelManagerProvider).toggleFavorite(channel.id),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+    );
+  }
+
+  /// "Started" above "4:05 PM".
+  Widget _buildStart(BuildContext context, SportEvent event) {
+    final label = startLabel(context, event, onAir.now);
+    final time = timeLabel(context, event.start);
+    return Text(
+      label.replaceFirst(' $time', '\n$time'),
+      semanticsLabel: label,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        color: event.start.isAfter(onAir.now)
+            ? null
+            : startedColor(context, isPlaying: false),
+        fontSize: 13,
+        fontWeight: FontWeight.w700,
+        height: 1.3,
+      ),
     );
   }
 
@@ -535,7 +687,7 @@ class _MobileChannelTile extends ConsumerWidget {
           children: [
             // Channel header
             ListTile(
-              leading: _buildLogo(),
+              leading: ChannelLogo(channel: channel),
               title: Text(channel.name, style: const TextStyle(fontWeight: FontWeight.w600)),
               subtitle: channel.group != null ? Text(channel.group!) : null,
             ),
@@ -544,7 +696,7 @@ class _MobileChannelTile extends ConsumerWidget {
             ListTile(
               leading: Icon(
                 channel.isFavorite ? Icons.star : Icons.star_border,
-                color: channel.isFavorite ? Colors.amber : null,
+                color: channel.isFavorite ? FlowColors.of(context).accent : null,
               ),
               title: Text(channel.isFavorite ? l10n.removeFromFavorites : l10n.addToFavorites),
               onTap: () {
@@ -580,33 +732,6 @@ class _MobileChannelTile extends ConsumerWidget {
           ],
         ),
       ),
-    );
-  }
-
-  Widget _buildLogo() {
-    if (channel.logoUrl != null && channel.logoUrl!.isNotEmpty) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(4),
-        child: CachedNetworkImage(
-          imageUrl: channel.logoUrl!,
-          width: 48,
-          height: 48,
-          fit: BoxFit.contain,
-          fadeInDuration: const Duration(milliseconds: 350),
-          placeholder: (_, _) => const ShimmerLogoPlaceholder(borderRadius: 4),
-          errorWidget: (_, _, _) => _buildPlaceholder(),
-        ),
-      );
-    }
-    return _buildPlaceholder();
-  }
-
-  Widget _buildPlaceholder() {
-    return ChannelLetterAvatar(
-      name: channel.name,
-      size: 48,
-      borderRadius: BorderRadius.circular(4),
-      fontSize: 15,
     );
   }
 }

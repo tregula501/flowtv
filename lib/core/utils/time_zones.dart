@@ -9,7 +9,8 @@ enum EventZone {
   pacific(-8),
   utc(0),
   london(0),
-  centralEurope(1);
+  centralEurope(1),
+  easternEurope(2);
 
   const EventZone(this.standardOffset);
 
@@ -24,11 +25,13 @@ enum EventZone {
         'PT' || 'PST' || 'PDT' => pacific,
         'UTC' || 'GMT' => utc,
         'UK' || 'BST' => london,
-        'CET' || 'CEST' => centralEurope,
+        'CET' || 'CEST' || 'MEZ' || 'MESZ' => centralEurope,
+        'EET' || 'EEST' => easternEurope,
         _ => null,
       };
 
-  /// The moment at which clocks in this zone show the given time.
+  /// The moment at which clocks in this zone show the given time. Of the hour
+  /// that comes twice in autumn, this is the second one.
   DateTime at(int year, int month, int day, int hour, int minute) {
     final winter = DateTime.utc(year, month, day, hour - standardOffset, minute);
     return _isSummerTime(winter)
@@ -39,7 +42,6 @@ enum EventZone {
   /// What clocks in this zone show at [moment], as a UTC value.
   DateTime clockAt(DateTime moment) {
     final utc = moment.toUtc();
-    // Off by an hour on the night of the change at most.
     final hours = standardOffset + (_isSummerTime(utc) ? 1 : 0);
     return utc.add(Duration(hours: hours));
   }
@@ -49,7 +51,7 @@ enum EventZone {
     switch (this) {
       case utc:
         return false;
-      case london || centralEurope:
+      case london || centralEurope || easternEurope:
         // All of Europe changes at 1:00 UTC.
         final start = _sunday(year, 4, 0).add(const Duration(hours: 1));
         final end = _sunday(year, 11, 0).add(const Duration(hours: 1));

@@ -3,10 +3,11 @@ import 'dart:isolate';
 
 import 'package:clock/clock.dart';
 import 'package:collection/collection.dart';
+import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../data/datasources/local/drift/app_database.dart'
-    show Channel, EpgProgram;
+import '../../core/utils/logger.dart';
+import '../../data/datasources/local/database_service.dart';
 import '../../domain/entities/sport_event.dart';
 import '../../domain/services/event_names.dart';
 import '../../domain/services/event_schedule.dart';
@@ -33,43 +34,124 @@ final nowProvider = NotifierProvider<NowNotifier, DateTime>(NowNotifier.new);
 DateTime _hourOf(DateTime time) =>
     DateTime(time.year, time.month, time.day, time.hour);
 
-/// The TV guide around now, for the channels of all playlists.
-final _guideProvider = StreamProvider<List<EpgProgram>>((ref) {
+/// Goes up when the TV guide has changed. A download stores it in many portions
+/// one after the other, so this waits for the last one.
+class _GuideChanges extends Notifier<int> {
+  static const _quiet = Duration(seconds: 2);
+
+  @override
+  int build() {
+    final db = DatabaseService.instance;
+    Timer? timer;
+    final updates = db
+        .tableUpdates(TableUpdateQuery.onTable(db.epgPrograms))
+        .listen((_) {
+      timer?.cancel();
+      timer = Timer(_quiet, () => state++);
+    });
+    ref.onDispose(() {
+      timer?.cancel();
+      updates.cancel();
+    });
+    return 0;
+  }
+}
+
+final _guideChangesProvider =
+    NotifierProvider<_GuideChanges, int>(_GuideChanges.new);
+
+/// Read something from the TV guide for the current hour, again each time the
+/// guide changes. The app works without a guide as well, so this gives [empty]
+/// instead of an error.
+Future<({DateTime hour, T programs})> _readGuide<T>(
+  Ref ref,
+  Future<T> Function(DateTime hour) read, {
+  required T empty,
+}) async {
   final hour = ref.watch(nowProvider.select(_hourOf));
-  return ref.watch(epgRepositoryProvider).watchPrograms(
-        hour.subtract(const Duration(hours: 6)),
-        hour.add(const Duration(hours: 48)),
-      );
+  try {
+    ref.watch(_guideChangesProvider);
+    return (hour: hour, programs: await read(hour));
+  } catch (e) {
+    AppLogger.warning('Could not read the TV guide: $e');
+    return (hour: hour, programs: empty);
+  }
+}
+
+/// The programs around now by the guide id of their channel, for the channels
+/// of all playlists.
+final _programsAroundNowProvider = FutureProvider((ref) => _readGuide(
+      ref,
+      // Longer than an hour, because the next one takes a moment to load.
+      (hour) => ref
+          .read(epgRepositoryProvider)
+          .getProgramsForTimeRange(hour, hour.add(const Duration(hours: 2))),
+      empty: const <String, List<EpgProgram>>{},
+    ));
+
+/// The programs that may be a game. A game takes longer than an hour, most other
+/// programs do not.
+final _broadcastsProvider = FutureProvider((ref) => _readGuide(
+      ref,
+      (hour) {
+        final db = DatabaseService.instance;
+        final from = hour.subtract(const Duration(hours: 6));
+        final to = hour.add(const Duration(hours: 48));
+        return (db.select(db.epgPrograms)
+              ..where((t) {
+                final seconds = t.endTime.unixepoch - t.startTime.unixepoch;
+                return t.startTime.isSmallerThanValue(to) &
+                    t.endTime.isBiggerThanValue(from) &
+                    seconds.isBiggerOrEqualValue(75 * 60);
+              }))
+            .get();
+      },
+      empty: const <EpgProgram>[],
+    ));
+
+/// Carries a [value] that is the same as another one if the content is, so that
+/// nobody has to rebuild for a new copy.
+class _Content<T> {
+  const _Content(this.value);
+
+  final T value;
+
+  static const _equality = DeepCollectionEquality();
+
+  @override
+  bool operator ==(Object other) =>
+      other is _Content<T> && _equality.equals(other.value, value);
+
+  @override
+  int get hashCode => _equality.hash(value);
+}
+
+final _onNowProvider = Provider<_Content<Map<String, EpgProgram>>>((ref) {
+  final now = ref.watch(nowProvider);
+  final programs = ref.watch(_programsAroundNowProvider).value?.programs;
+  return _Content({
+    for (final MapEntry(key: guideId, value: listed)
+        in programs?.entries ?? const <Never>[])
+      // Some guides overlap. The later start is the more likely one.
+      guideId: ?listed.lastWhereOrNull((program) =>
+          !program.startTime.isAfter(now) && program.endTime.isAfter(now)),
+  });
 });
 
 /// What the guide says is on right now, by the guide id of the channel.
-final programsOnNowProvider = Provider<Map<String, EpgProgram>>((ref) {
-  final now = ref.watch(nowProvider);
-  final programs = ref.watch(_guideProvider).value ?? const [];
-  final onNow = <String, EpgProgram>{};
-  for (final program in programs) {
-    if (program.startTime.isAfter(now) || !program.endTime.isAfter(now)) {
-      continue;
-    }
-    // Some guides overlap. The later start is the more likely one.
-    final other = onNow[program.channelId];
-    if (other == null || program.startTime.isAfter(other.startTime)) {
-      onNow[program.channelId] = program;
-    }
-  }
-  return onNow;
-});
+final programsOnNowProvider = Provider<Map<String, EpgProgram>>(
+    (ref) => ref.watch(_onNowProvider).value);
 
-/// Channels, equal as long as nothing changes that an event is read from. The
-/// list is stored again each time a channel is watched or gets a star.
-class _Listed {
-  _Listed(this.channels);
+/// Channels, equal as long as nothing changes that an event or a search goes
+/// by. The list is stored again each time a channel is watched or gets a star.
+class ListedChannels {
+  const ListedChannels(this.channels);
 
   final List<Channel> channels;
 
   @override
   bool operator ==(Object other) {
-    if (other is! _Listed) return false;
+    if (other is! ListedChannels) return false;
     if (identical(channels, other.channels)) return true;
     if (channels.length != other.channels.length) return false;
     for (var i = 0; i < channels.length; i++) {
@@ -90,6 +172,44 @@ class _Listed {
   int get hashCode => channels.length;
 }
 
+/// The events that were found in the channels of a playlist.
+typedef _Built = ({int? playlistId, List<SportEvent> events});
+
+/// Off the main thread: it takes a second for a long list on a tablet.
+///
+/// Null while the channels or the guide are still loading.
+final _builtEventsProvider = FutureProvider<_Built?>((ref) async {
+  final playlist = ref.watch(activePlaylistProvider
+      .select((p) => (id: p?.id, listedAt: p?.lastRefresh)));
+  final isStarting = ref.watch(
+      playlistsProvider.select((stored) => !stored.hasValue && !stored.hasError));
+  final listed = ref.watch(channelsProvider.select((stored) =>
+      switch (stored.value) {
+        // Reloading means that they are those of another playlist.
+        final channels? when !stored.isReloading => ListedChannels(channels),
+        _ => null,
+      }));
+  final guide = ref.watch(_broadcastsProvider.select((guide) => guide.value));
+  if (isStarting || listed == null || guide == null) return null;
+  if (listed.channels.isEmpty) {
+    return (playlistId: playlist.id, events: const <SportEvent>[]);
+  }
+
+  // A new list arrives in pieces: the channels, the time, the guide for them.
+  var isOutdated = false;
+  ref.onDispose(() => isOutdated = true);
+  await Future<void>.delayed(const Duration(milliseconds: 50));
+  if (isOutdated) return null;
+
+  final events = await _build((
+    channels: listed.channels,
+    programs: guide.programs,
+    now: guide.hour,
+    listedAt: playlist.listedAt,
+  ));
+  return (playlistId: playlist.id, events: events);
+});
+
 typedef _Input = ({
   List<Channel> channels,
   List<EpgProgram> programs,
@@ -97,7 +217,7 @@ typedef _Input = ({
   DateTime? listedAt,
 });
 
-/// Off the main thread: it takes a second for a long list on a tablet.
+/// A function of its own, so that nothing but [input] goes to the isolate.
 Future<List<SportEvent>> _build(_Input input) => Isolate.run(
       () => buildEvents(
         channels: input.channels,
@@ -107,42 +227,47 @@ Future<List<SportEvent>> _build(_Input input) => Isolate.run(
       ),
     );
 
-final _builtEventsProvider = FutureProvider<List<SportEvent>>((ref) async {
-  final listed = ref.watch(channelsProvider
-      .select((channels) => channels.whenData(_Listed.new)));
-  final programs = ref.watch(_guideProvider);
-  final hour = ref.watch(nowProvider.select(_hourOf));
-  final listedAt =
-      ref.watch(activePlaylistProvider.select((p) => p?.lastRefresh));
-
-  if (listed.hasError && !listed.hasValue) {
-    Error.throwWithStackTrace(listed.error!, listed.stackTrace!);
+/// The events with their channels as they are stored now, or null if there is no
+/// list for this playlist yet. Keeps the last one while a new one is made.
+final _currentEventsProvider = Provider<_Content<List<SportEvent>?>>((ref) {
+  final built = ref.watch(_builtEventsProvider.select((built) => built.value));
+  final playlistId = ref.watch(activePlaylistProvider.select((p) => p?.id));
+  if (built == null || built.playlistId != playlistId) {
+    return const _Content(null);
   }
-  final channels = listed.value?.channels;
-  // Without the guide there are still the names of the channels.
-  if (channels == null || programs.isLoading && !programs.hasValue) {
-    return Completer<List<SportEvent>>().future;
-  }
-  if (channels.isEmpty) return const [];
-  return _build((
-    channels: channels,
-    programs: programs.value ?? const [],
-    now: hour,
-    listedAt: listedAt,
-  ));
+  final used = {
+    for (final event in built.events)
+      for (final feed in event.feeds) feed.channel.id,
+  };
+  final channels = {
+    for (final channel in ref.watch(channelsProvider).value ?? const <Channel>[])
+      if (used.contains(channel.id)) channel.id: channel,
+  };
+  return _Content([
+    for (final event in built.events) ?_withCurrent(event, channels),
+  ]);
 });
 
 /// Every event around now that a channel of the active playlist mentions,
-/// sorted by start time. Keeps the last list while a new one is made.
+/// sorted by start time. Only loading as long as there is nothing to show.
 final sportEventsProvider = Provider<AsyncValue<List<SportEvent>>>((ref) {
-  final events = ref.watch(_builtEventsProvider);
-  final channels = {
-    for (final channel in ref.watch(channelsProvider).value ?? const <Channel>[])
-      channel.id: channel,
-  };
-  return events.whenData((events) => [
-        for (final event in events) ?_withCurrent(event, channels),
-      ]);
+  final events = ref.watch(_currentEventsProvider).value;
+  if (events != null) return AsyncData(events);
+
+  // Also while it is tried again: that can take a minute.
+  ({Object error, StackTrace stackTrace})? failure(AsyncValue<Object?> state) =>
+      switch (state) {
+        AsyncValue(hasValue: false, :final error?, :final stackTrace?) => (
+            error: error,
+            stackTrace: stackTrace
+          ),
+        _ => null,
+      };
+  final failed = ref.watch(channelsProvider.select(failure)) ??
+      ref.watch(_builtEventsProvider.select(failure));
+  return failed == null
+      ? const AsyncLoading()
+      : AsyncError(failed.error, failed.stackTrace);
 });
 
 /// [event] with its channels as they are stored now, favorites first.
@@ -240,7 +365,7 @@ final _eventChannelsProvider = Provider<Set<int>>((ref) {
   final eventsByChannel = ref.watch(eventsByChannelProvider);
   final now = ref.watch(nowProvider.select(_hourOf));
   bool isForEvents(Channel channel) {
-    if (isIdleSlot(channel.name)) return true;
+    if (isEventChannel(channel.name)) return true;
     final events = eventsByChannel[channel.id];
     if (events != null) {
       final event = events.first;
