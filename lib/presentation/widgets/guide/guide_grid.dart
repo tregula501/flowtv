@@ -288,9 +288,6 @@ class _TableState extends ConsumerState<_Table> {
       _rows.controller.position.isScrollingNotifier.value;
 
   void _onMouse(PointerEvent event) {
-    // Some touch screens pass for a mouse, which has never been there before it
-    // is pressed and never leaves.
-    if (event.down) return;
     _mouse = event.localPosition;
     _mouseMovedAt = ref.read(nowProvider);
   }
@@ -479,7 +476,6 @@ class _TableState extends ConsumerState<_Table> {
                   Expanded(
                     child: MouseRegion(
                       opaque: false,
-                      onEnter: _onMouse,
                       onHover: _onMouse,
                       onExit: (_) => _mouse = null,
                       child: Stack(

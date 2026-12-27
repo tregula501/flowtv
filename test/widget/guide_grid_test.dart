@@ -1064,21 +1064,31 @@ void main() {
 
   testGuide('a touch that passes for a mouse leaves nothing highlighted',
       (tester) async {
-    await _pump(tester);
+    final stations = [
+      for (var i = 1; i <= 60; i++) testStation(10 * i, 'Station $i'),
+    ];
+    await _pump(
+      tester,
+      stations: stations,
+      programs: [..._hourly(stations, from: _at(18), hours: 10)],
+    );
     Iterable<GridProgram> highlighted() => tester
         .widgetList<GridProgram>(find.byType(GridProgram))
         .where((block) => block.isHovered);
     final finger = await tester.startGesture(
-      tester.getCenter(find.text('SportsCenter')),
+      const Offset(600, 400),
       kind: PointerDeviceKind.mouse,
     );
-    await finger.moveBy(const Offset(0, -30));
+    await finger.moveBy(const Offset(0, -40));
     await finger.up();
-    await tester.pump();
+    await _settle(tester);
+    // The table moves on below the place where it was.
+    _rowPosition(tester).jumpTo(1000);
+    await _settle(tester);
     expect(highlighted(), isEmpty);
 
     // A real mouse also moves without being pressed.
-    await finger.moveTo(tester.getCenter(find.text('SportsCenter')));
+    await finger.moveTo(const Offset(600, 410));
     await tester.pump();
     expect(highlighted(), hasLength(1));
   });

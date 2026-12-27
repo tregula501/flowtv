@@ -209,7 +209,8 @@ class _GridRowState extends ConsumerState<GridRow> with GridHours {
 
   Widget _buildStrip(List<Widget> programs) => MouseRegion(
         cursor: _hovered == null ? MouseCursor.defer : SystemMouseCursors.click,
-        onEnter: _onMouse,
+        // Not onEnter: the rows also move below something that is not a mouse but
+        // passes for one, and would stay highlighted.
         onHover: _onMouse,
         onExit: (_) => _onMouse(null),
         // The row takes all presses. That is a lot less than something to
@@ -264,9 +265,6 @@ class _GridRowState extends ConsumerState<GridRow> with GridHours {
   }
 
   void _onMouse(PointerEvent? event) {
-    // Some touch screens pass for a mouse. Nothing would ever take the highlight
-    // away again.
-    if (event != null && event.down) return;
     _mouseX = event?.localPosition.dx;
     _hover();
   }
