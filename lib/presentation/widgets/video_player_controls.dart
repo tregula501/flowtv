@@ -307,7 +307,7 @@ class PreviousChannelButton extends ConsumerWidget {
     final channel = ref.watch(previousChannelProvider);
     if (channel == null) return const SizedBox.shrink();
 
-    final event = eventOn(
+    final event = eventWatchedOn(
       channel,
       ref.watch(eventsByChannelProvider),
       ref.watch(nowProvider),

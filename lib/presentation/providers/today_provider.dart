@@ -365,22 +365,30 @@ SportEvent? eventOn(
       !event.feeds[event.feedIndexOf(channel.id)].isNetwork);
 }
 
-/// The event the user is watching, or null if it is a regular channel.
+/// Like [eventOn], but also after the event should be over.
 ///
-/// Its end is only an estimate, and a game can go into overtime. So a channel
+/// The end is only an estimate, and a game can go into overtime. So a channel
 /// that is only used for events keeps the last one until the next one starts. A
 /// TV channel goes on with something else.
-final currentEventProvider = Provider<SportEvent?>((ref) {
-  final channel = ref.watch(currentChannelProvider);
-  final eventsByChannel = ref.watch(eventsByChannelProvider);
-  final now = ref.watch(nowProvider);
+SportEvent? eventWatchedOn(
+  Channel? channel,
+  Map<int, List<SportEvent>> eventsByChannel,
+  DateTime now,
+) {
   final event = eventOn(channel, eventsByChannel, now);
   if (channel == null || event != null && event.isOnAt(now)) return event;
   final last = eventsByChannel[channel.id]?.lastWhereOrNull((event) =>
       !event.start.isAfter(now) &&
       !event.feeds[event.feedIndexOf(channel.id)].isNetwork);
   return last ?? event;
-});
+}
+
+/// The event the user is watching, or null if it is a regular channel.
+final currentEventProvider = Provider<SportEvent?>((ref) => eventWatchedOn(
+      ref.watch(currentChannelProvider),
+      ref.watch(eventsByChannelProvider),
+      ref.watch(nowProvider),
+    ));
 
 /// Whether a channel is only used for single events, by channel id. Their names
 /// change every day, so a star or a visit says nothing about tomorrow.

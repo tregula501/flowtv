@@ -477,6 +477,20 @@ void main() {
       expect(container.read(previousChannelProvider)?.name, 'Sky Sports 01');
     });
 
+    test('a game is still known by its teams after it should be over', () {
+      final game = testEvent('Las Vegas Raiders', 'Tennessee Titans',
+          start: DateTime(2026, 12, 26, 15), firstChannel: 50);
+      final channel = game.feeds.single.channel;
+      final events = {
+        channel.id: [game],
+      };
+      final late = DateTime(2026, 12, 26, 20);
+      expect(eventOn(channel, events, late), isNull);
+      expect(eventWatchedOn(channel, events, late), game);
+      expect(eventWatchedOn(channel, events, DateTime(2026, 12, 26, 14)), game);
+      expect(eventWatchedOn(listedChannel(1, 'BBC 1'), events, late), isNull);
+    });
+
     test('nor one that has another event than when it was watched', () async {
       final container = open(channels: [
         listedChannel(1, 'ESPN 2', lastWatched: DateTime(2026, 12, 26, 19)),

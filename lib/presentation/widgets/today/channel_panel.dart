@@ -228,7 +228,7 @@ class _ChannelPanelState extends ConsumerState<ChannelPanel> {
     final seen = <String>{};
     final entries = <_Entry>[];
     for (final channel in channels) {
-      final event = eventOn(channel, eventsByChannel, now);
+      final event = eventWatchedOn(channel, eventsByChannel, now);
       if (event == null ||
           event.feeds[event.feedIndexOf(channel.id)].isNetwork) {
         entries.add((event: null, channel: channel));
