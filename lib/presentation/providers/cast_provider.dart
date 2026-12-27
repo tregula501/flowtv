@@ -56,11 +56,16 @@ class CastControllerNotifier extends Notifier<CastState> {
   StreamSubscription<List<CastDeviceInfo>>? _devicesSubscription;
   StreamSubscription<CastSessionState>? _sessionSubscription;
 
+  /// How long to search before saying that there is no TV.
+  static const _searchTime = Duration(seconds: 5);
+  Timer? _searchTimer;
+
   @override
   CastState build() {
     // Clean up from any prior build() call (Notifier.build() re-runs on invalidation)
     _devicesSubscription?.cancel();
     _sessionSubscription?.cancel();
+    _searchTimer?.cancel();
 
     // Check platform support
     final isSupported = CastService.isSupported;
@@ -81,6 +86,7 @@ class CastControllerNotifier extends Notifier<CastState> {
     ref.onDispose(() {
       _devicesSubscription?.cancel();
       _sessionSubscription?.cancel();
+      _searchTimer?.cancel();
     });
 
     return CastState(isSupported: isSupported);
@@ -91,17 +97,19 @@ class CastControllerNotifier extends Notifier<CastState> {
     if (!state.isSupported || state.isDiscovering) return;
 
     state = state.copyWith(isDiscovering: true);
+    await CastService.instance.startDiscovery();
+    if (!state.isDiscovering) return; // stopped in the meantime
 
-    try {
-      await CastService.instance.startDiscovery();
-    } finally {
-      state = state.copyWith(isDiscovering: false);
-    }
+    // The plugin returns at once and goes on searching.
+    _searchTimer?.cancel();
+    _searchTimer = Timer(
+        _searchTime, () => state = state.copyWith(isDiscovering: false));
   }
 
   /// Stop device discovery
   void stopDiscovery() {
     if (!state.isSupported) return;
+    _searchTimer?.cancel();
     CastService.instance.stopDiscovery();
     state = state.copyWith(isDiscovering: false);
   }

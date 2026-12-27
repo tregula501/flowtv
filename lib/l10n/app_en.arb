@@ -215,12 +215,8 @@
       "error": {"type": "String"}
     }
   },
-  "connectingTo": "Connecting to {device}...",
-  "@connectingTo": {
-    "placeholders": {
-      "device": {"type": "String"}
-    }
-  },
+  "castConnecting": "Connecting...",
+  "castConnectFailed": "Could not connect. Tap to try again.",
   "connectedButPlaybackFailed": "Connected but failed to start playback",
   "failedToConnect": "Failed to connect to {device}",
   "@failedToConnect": {
