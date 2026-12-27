@@ -72,11 +72,17 @@ class EventListUpdater {
     }
   }
 
-  /// Download the list again now. Returns whether that worked.
+  /// Download the list again now. Returns whether that worked. If it did not,
+  /// the user is told.
   Future<bool> updateNow() async {
     try {
       final playlist = await _activePlaylist();
-      return playlist != null && await _update(playlist);
+      if (playlist == null) return false;
+      if (await _update(playlist)) return true;
+      if (_ref.mounted) {
+        _ref.read(playlistManagerProvider).showProblem(playlist.id);
+      }
+      return false;
     } catch (e) {
       AppLogger.warning('Could not update the list of events: $e');
       return false;

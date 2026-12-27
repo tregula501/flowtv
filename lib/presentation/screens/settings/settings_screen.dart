@@ -6,12 +6,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../providers/app_info_provider.dart';
 import '../../providers/theme_provider.dart';
+import '../../providers/playlist_problem_provider.dart';
 import '../../providers/playlist_provider.dart';
 import '../../providers/epg_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../widgets/add_playlist_dialog.dart';
 import '../../widgets/common/flow_logo.dart';
 import '../../widgets/edit_playlist_dialog.dart';
+import '../../widgets/playlist_notices.dart';
 import '../../../core/extensions/datetime_extensions.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/themes/motion.dart';
@@ -162,6 +164,7 @@ class SettingsScreen extends ConsumerWidget {
     final l10n = AppLocalizations.of(context)!;
     final playlistsAsync = ref.watch(playlistsProvider);
     final progressState = ref.watch(playlistProgressProvider);
+    final problems = ref.watch(playlistProblemsProvider);
 
     return playlistsAsync.when(
       loading: () => ListTile(
@@ -239,11 +242,33 @@ class SettingsScreen extends ConsumerWidget {
                   color: playlist.isActive
                       ? Theme.of(context).colorScheme.primary
                       : null,
+                  semanticLabel:
+                      playlist.isActive ? l10n.activePlaylist : null,
                 ),
                 title: Text(playlist.name),
-                subtitle: Text(
-                  '${playlist.channelCount} channels${playlist.lastRefresh != null ? ' - Updated ${playlist.lastRefresh!.relativeTime}' : ''}',
-                ),
+                subtitle: Text.rich(TextSpan(
+                  text:
+                      '${playlist.channelCount} channels${playlist.lastRefresh != null ? ' - Updated ${playlist.lastRefresh!.relativeTime}' : ''}',
+                  children: [
+                    if (problems[playlist.id] case final problem?)
+                      TextSpan(
+                        text: '\n${l10n.playlistUpdateFailed(
+                          playlistProblemText(l10n, problem) ?? '',
+                        ).trim()}',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                  ],
+                )),
+                // Always there: without it, the row would lose the keyboard as
+                // soon as it is the active one.
+                onTap: () {
+                  if (playlist.isActive) return;
+                  ref
+                      .read(playlistManagerProvider)
+                      .setActivePlaylist(playlist.id);
+                },
                 trailing: PopupMenuButton(
                   itemBuilder: (context) {
                     final l10n = AppLocalizations.of(context)!;
@@ -281,7 +306,7 @@ class SettingsScreen extends ConsumerWidget {
                         }
                         break;
                       case 'refresh':
-                        await manager.refreshPlaylist(playlist.id);
+                        await manager.refreshPlaylistNow(playlist.id);
                         break;
                       case 'delete':
                         await manager.deletePlaylist(playlist.id);

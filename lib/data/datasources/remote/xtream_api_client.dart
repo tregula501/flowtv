@@ -316,7 +316,7 @@ class XtreamApiClient {
     if (const {'0', 'false'}.contains('${userInfo['auth'] ?? 1}') ||
         const {'expired', 'banned', 'disabled'}
             .contains(status.toLowerCase())) {
-      throw ApiException(
+      throw LoginException(
         'The provider rejected the login'
         '${status.isEmpty ? '' : ' (account status: $status)'}',
       );

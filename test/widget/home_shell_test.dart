@@ -1,4 +1,5 @@
 import 'package:flowtv/app.dart';
+import 'package:flowtv/core/errors/playlist_problem.dart';
 import 'package:flowtv/core/themes/app_theme.dart';
 import 'package:flowtv/core/themes/flow_colors.dart';
 import 'package:flowtv/core/themes/motion.dart';
@@ -15,6 +16,7 @@ import 'package:flowtv/presentation/providers/epg_provider.dart';
 import 'package:flowtv/presentation/providers/event_list_updater.dart';
 import 'package:flowtv/presentation/providers/guide_provider.dart';
 import 'package:flowtv/presentation/providers/player_provider.dart';
+import 'package:flowtv/presentation/providers/playlist_problem_provider.dart';
 import 'package:flowtv/presentation/providers/playlist_provider.dart';
 import 'package:flowtv/presentation/providers/watch_controller.dart';
 import 'package:flowtv/presentation/screens/home/guide_view.dart';
@@ -749,7 +751,7 @@ void main() {
       expect(find.text('1 channel'), findsOneWidget);
     });
 
-    testWidgets('updates the list and says if that fails', (tester) async {
+    testWidgets('updates the list', (tester) async {
       final updater = _FakeUpdater();
       await _pump(
         tester,
@@ -769,10 +771,29 @@ void main() {
       await tester.pump();
       expect(updater.calls, 1);
       expect(progress, findsNothing);
+    });
+
+    testWidgets('says that the list could not be updated', (tester) async {
+      final container = await _pump(
+        tester,
+        const HomeScreen(),
+        lastRefresh: DateTime.now().subtract(const Duration(hours: 2)),
+      );
+      final problems = container.read(playlistProblemsProvider.notifier);
+      // Another playlist.
+      problems.set(2, PlaylistProblem.noList);
+      await tester.pump();
+      expect(find.text('Sat, Dec 26, updated 2h ago'), findsOneWidget);
+
+      problems.set(1, PlaylistProblem.noAnswer);
+      await tester.pump();
       expect(
-        find.text('Could not update the list. The games may be out of date.'),
+        find.text('Sat, Dec 26, update failed, last updated 2h ago'),
         findsOneWidget,
       );
+      problems.clear(1);
+      await tester.pump();
+      expect(find.text('Sat, Dec 26, updated 2h ago'), findsOneWidget);
     });
 
     testGuide('shows every download, and the buttons keep the keyboard',

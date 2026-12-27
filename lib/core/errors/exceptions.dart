@@ -41,3 +41,13 @@ class ApiException extends AppException {
     super.originalError,
   });
 }
+
+/// The provider does not accept the login, or there is none.
+class LoginException extends ApiException {
+  const LoginException(super.message);
+}
+
+/// A playlist without channels.
+class EmptyPlaylistException extends PlaylistParseException {
+  const EmptyPlaylistException(super.message);
+}

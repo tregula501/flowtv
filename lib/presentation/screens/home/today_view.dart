@@ -156,7 +156,7 @@ class TodayView extends ConsumerWidget {
       shortcuts: spacePresses,
       child: switch (Theme.of(context).platform) {
         TargetPlatform.android || TargetPlatform.iOS => RefreshIndicator(
-            onRefresh: () => _update(context, ref),
+            onRefresh: () => ref.read(eventListUpdaterProvider).updateNow(),
             child: list,
           ),
         _ => list,
@@ -225,13 +225,6 @@ class TodayView extends ConsumerWidget {
         below: 16,
       );
     };
-  }
-
-  Future<void> _update(BuildContext context, WidgetRef ref) async {
-    final messenger = ScaffoldMessenger.of(context);
-    final failed = AppLocalizations.of(context)!.refreshListFailed;
-    if (await ref.read(eventListUpdaterProvider).updateNow()) return;
-    messenger.showSnackBar(SnackBar(content: Text(failed)));
   }
 }
 

@@ -22,6 +22,7 @@ import 'presentation/providers/today_provider.dart';
 import 'presentation/screens/home/home_screen.dart';
 import 'presentation/screens/home/home_shared.dart';
 import 'presentation/screens/home/mobile_home_screen.dart';
+import 'presentation/widgets/playlist_notices.dart';
 
 class FlowTVApp extends ConsumerStatefulWidget {
   const FlowTVApp({super.key});
@@ -32,6 +33,7 @@ class FlowTVApp extends ConsumerStatefulWidget {
 
 class _FlowTVAppState extends ConsumerState<FlowTVApp>
     with WidgetsBindingObserver {
+  final _navigatorKey = GlobalKey<NavigatorState>();
   bool _wasPlayingBeforePause = false;
 
   // Kept here because ref cannot be used in dispose.
@@ -193,6 +195,7 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
 
     return MaterialApp(
       title: 'FlowTV',
+      navigatorKey: _navigatorKey,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
       darkTheme: AppTheme.darkTheme,
@@ -206,7 +209,12 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
             // Offline banner
             const _ConnectivityBanner(),
             // Main content
-            Expanded(child: child ?? const SizedBox.shrink()),
+            Expanded(
+              child: PlaylistNotices(
+                navigatorKey: _navigatorKey,
+                child: child ?? const SizedBox.shrink(),
+              ),
+            ),
           ],
         );
       },

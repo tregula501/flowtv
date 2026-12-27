@@ -49,15 +49,12 @@ class _FakeWatchController extends Fake implements WatchController {
 }
 
 class _FakeUpdater extends Fake implements EventListUpdater {
-  _FakeUpdater({required this.works});
-
-  final bool works;
   int calls = 0;
 
   @override
   Future<bool> updateNow() async {
     calls++;
-    return works;
+    return true;
   }
 }
 
@@ -1077,8 +1074,8 @@ void main() {
   });
 
   group('Pulling down', () {
-    Future<_FakeUpdater> pull(WidgetTester tester, {required bool works}) async {
-      final updater = _FakeUpdater(works: works);
+    Future<_FakeUpdater> pull(WidgetTester tester) async {
+      final updater = _FakeUpdater();
       await _pump(
         tester,
         const TodayView(compact: true),
@@ -1099,20 +1096,9 @@ void main() {
     }
 
     testWidgets('updates the list', (tester) async {
-      final updater = await pull(tester, works: true);
+      final updater = await pull(tester);
       expect(updater.calls, 1);
       expect(find.byType(SnackBar), findsNothing);
-    });
-
-    testWidgets('says if that failed', (tester) async {
-      final updater = await pull(tester, works: false);
-      expect(updater.calls, 1);
-      expect(
-        find.text(
-          'Could not update the list. The games may be out of date.',
-        ),
-        findsOneWidget,
-      );
     });
 
     testWidgets('is not offered on a PC', (tester) async {
