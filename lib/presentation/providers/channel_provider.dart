@@ -3,9 +3,12 @@ import 'dart:async';
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/utils/text_folding.dart';
 import '../../data/datasources/local/database_service.dart';
 import '../../data/datasources/local/drift/app_database.dart';
+import '../../domain/entities/sport_event.dart';
 import 'playlist_provider.dart';
+import 'today_provider.dart';
 
 /// Channels for active playlist
 final channelsProvider = StreamProvider<List<Channel>>((ref) {
@@ -47,17 +50,21 @@ final channelGroupsProvider = Provider<List<String>>((ref) {
 /// Special constant for favorites filter
 const String favoritesFilterKey = '__FAVORITES__';
 
+/// Selects the Today screen instead of a list of channels.
+const String todayFilterKey = '__TODAY__';
+
 /// Selected group notifier - migrated to Riverpod 3.x
 class SelectedGroupNotifier extends Notifier<String?> {
   @override
-  String? build() => null;
+  String? build() => todayFilterKey;
 
   void select(String? group) {
     state = group;
   }
 }
 
-/// Currently selected group (null = all, favoritesFilterKey = favorites only)
+/// Currently selected group (null = all, or one of the constants above). The app
+/// opens with Today.
 final selectedGroupProvider = NotifierProvider<SelectedGroupNotifier, String?>(
   SelectedGroupNotifier.new,
 );
@@ -69,7 +76,9 @@ final filteredChannelsProvider = Provider<List<Channel>>((ref) {
 
   return channelsAsync.whenOrNull(
         data: (channels) {
-          if (selectedGroup == null) return channels;
+          if (selectedGroup == null || selectedGroup == todayFilterKey) {
+            return channels;
+          }
           if (selectedGroup == favoritesFilterKey) {
             return channels.where((c) => c.isFavorite).toList();
           }
@@ -165,15 +174,66 @@ final channelSearchQueryProvider = NotifierProvider<ChannelSearchQueryNotifier, 
   ChannelSearchQueryNotifier.new,
 );
 
-/// Searched channels
-final searchedChannelsProvider = Provider<List<Channel>>((ref) {
-  final query = ref.watch(channelSearchQueryProvider).toLowerCase();
-  final channels = ref.watch(filteredChannelsProvider);
-
-  if (query.isEmpty) return channels;
-
-  return channels.where((c) => c.name.toLowerCase().contains(query)).toList();
+/// The words of the search query, ready to compare.
+final searchWordsProvider = Provider<List<String>>((ref) {
+  final query = foldText(ref.watch(channelSearchQueryProvider));
+  return query.isEmpty ? const [] : query.split(' ');
 });
+
+/// What each channel can be found by: its name and category, the teams that play
+/// on it, and what the guide says is on.
+final _searchTextsProvider = Provider<Map<int, String>>((ref) {
+  final channels = ref.watch(channelsProvider).value ?? const <Channel>[];
+  final events = ref.watch(eventsByChannelProvider);
+  final programs = ref.watch(programsOnNowProvider);
+  return {
+    for (final channel in channels)
+      channel.id: foldText([
+        channel.name,
+        channel.group ?? '',
+        for (final event in events[channel.id] ?? const <SportEvent>[])
+          ...event.teams,
+        programs[channel.epgId]?.title ?? '',
+      ].join(' ')),
+  };
+});
+
+/// The channels to list: those of the selected group or, while the user is
+/// searching, every channel that matches all words.
+final searchedChannelsProvider = Provider<List<Channel>>((ref) {
+  final words = ref.watch(searchWordsProvider);
+  if (words.isEmpty) return ref.watch(filteredChannelsProvider);
+
+  final texts = ref.watch(_searchTextsProvider);
+  return [
+    for (final channel
+        in ref.watch(channelsProvider).value ?? const <Channel>[])
+      if (words.every(texts[channel.id]!.contains)) channel,
+  ];
+});
+
+/// The events that match all words the user is searching for, those that are on
+/// first.
+final searchedEventsProvider = Provider<List<SportEvent>>((ref) {
+  final words = ref.watch(searchWordsProvider);
+  if (words.isEmpty) return const [];
+
+  final events = ref.watch(todayScheduleProvider).value?.all ?? const [];
+  return [
+    for (final event in events)
+      if (_matches(event, words)) event,
+  ];
+});
+
+bool _matches(SportEvent event, List<String> words) {
+  final text = foldText([
+    event.league.name,
+    event.title,
+    ...event.teams,
+    for (final feed in event.feeds) feed.label,
+  ].join(' '));
+  return words.every(text.contains);
+}
 
 /// Channel operations
 final channelManagerProvider = Provider<ChannelManager>((ref) {

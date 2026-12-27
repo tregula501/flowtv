@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'app_theme.dart';
+import 'flow_colors.dart';
 
 /// Dark theme configuration (default for IPTV viewing)
 class DarkTheme {
@@ -18,15 +19,28 @@ class DarkTheme {
       useMaterial3: true,
       brightness: Brightness.dark,
       colorScheme: const ColorScheme.dark(
-        primary: AppTheme.primaryColor,
+        // Lighter than on buttons: as text and icons it has to be readable.
+        primary: Color(0xFF818CF8),
         secondary: AppTheme.secondaryColor,
         error: AppTheme.errorColor,
         surface: _surface,
-        onPrimary: Colors.white,
+        surfaceContainerLow: _surface,
+        surfaceContainer: Color(0xFF1E1E1E),
+        surfaceContainerHigh: Color(0xFF242424),
+        surfaceContainerHighest: _surfaceVariant,
+        secondaryContainer: Color(0xFF2E2F4A),
+        onSecondaryContainer: Color(0xFFE0E7FF),
+        onPrimary: Color(0xFF14143A),
         onSecondary: Colors.white,
         onSurface: _onSurface,
+        onSurfaceVariant: _onSurfaceVariant,
+        // Left out, these two become pure white.
+        outline: Color(0xFF4A4A4A),
+        outlineVariant: Color(0xFF2E2E2E),
         onError: Colors.white,
       ),
+      dividerColor: const Color(0xFF2E2E2E),
+      extensions: const [FlowColors.dark],
       scaffoldBackgroundColor: _background,
       appBarTheme: const AppBarTheme(
         backgroundColor: _surface,
@@ -47,7 +61,7 @@ class DarkTheme {
         selectedTileColor: AppTheme.primaryColor,
       ),
       dividerTheme: const DividerThemeData(
-        color: _surfaceVariant,
+        color: Color(0xFF2E2E2E),
         thickness: 1,
       ),
       inputDecorationTheme: InputDecorationTheme(
@@ -71,7 +85,7 @@ class DarkTheme {
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-          foregroundColor: AppTheme.primaryColor,
+          foregroundColor: const Color(0xFF818CF8),
         ),
       ),
       iconTheme: const IconThemeData(

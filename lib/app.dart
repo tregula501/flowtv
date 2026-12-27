@@ -9,13 +9,16 @@ import 'core/themes/motion.dart';
 import 'core/utils/logger.dart';
 import 'l10n/app_localizations.dart';
 import 'presentation/providers/cast_provider.dart';
+import 'presentation/providers/channel_panel_provider.dart';
 import 'presentation/providers/channel_provider.dart';
 import 'presentation/providers/theme_provider.dart';
 import 'presentation/providers/epg_provider.dart';
+import 'presentation/providers/event_list_updater.dart';
 import 'presentation/providers/multiview_provider.dart';
 import 'presentation/providers/player_provider.dart';
 import 'presentation/providers/connectivity_provider.dart';
 import 'presentation/providers/playlist_provider.dart';
+import 'presentation/providers/today_provider.dart';
 import 'presentation/screens/home/home_screen.dart';
 import 'presentation/screens/home/mobile_home_screen.dart';
 
@@ -32,11 +35,13 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
 
   // Kept here because ref cannot be used in dispose.
   late final EpgManager _epgManager;
+  late final EventListUpdater _eventListUpdater;
 
   @override
   void initState() {
     super.initState();
     _epgManager = ref.read(epgManagerProvider);
+    _eventListUpdater = ref.read(eventListUpdaterProvider)..start();
     WidgetsBinding.instance.addObserver(this);
     // Override Flutter's default red error screen with a user-friendly one
     ErrorWidget.builder = (FlutterErrorDetails details) {
@@ -81,6 +86,7 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
     WidgetsBinding.instance.removeObserver(this);
     // Stop EPG auto-refresh when app closes
     _epgManager.stopAutoRefresh();
+    _eventListUpdater.stop();
     super.dispose();
   }
 
@@ -118,6 +124,8 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
     } catch (e) {
       AppLogger.error('Refresh-on-launch failed: $e');
     }
+    // Names of games are out of date long before the list is.
+    if (mounted) await _eventListUpdater.updateIfStale();
   }
 
   /// Auto-refresh any active playlist that has 0 channels.
@@ -142,6 +150,11 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      ref.read(nowProvider.notifier).update();
+      _eventListUpdater.updateIfStale();
+    }
+
     // Only manage lifecycle on mobile — desktop users expect playback to continue
     if (!Platform.isAndroid && !Platform.isIOS) return;
 
@@ -227,8 +240,12 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         // The players are conditional builds, not routes, so back has to undo
-        // them here, one step at a time: fullscreen, then the player, then
-        // the app.
+        // them here, one step at a time: the channel list, fullscreen, the
+        // player, then the app.
+        if (ref.read(channelPanelOpenProvider)) {
+          ref.read(channelPanelOpenProvider.notifier).close();
+          return;
+        }
         if (ref.read(playerControllerProvider).isFullscreen) {
           ref.read(playerControllerProvider.notifier).setFullscreen(false);
           return;
