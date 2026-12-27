@@ -8,6 +8,7 @@ import 'package:meta/meta.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/utils/logger.dart';
+import 'connection_gate.dart';
 
 /// Lightweight view of a network interface for IP picking. Used so the
 /// picker logic can be unit-tested without depending on `dart:io`'s
@@ -148,6 +149,7 @@ class HlsProxyService {
       : _wifiIp = _getWifiIp,
         _launchFfmpeg = _launchBundledFfmpeg,
         _tempDir = getTemporaryDirectory,
+        _gate = ConnectionGate.instance,
         _timing = const HlsProxyTiming();
 
   /// A proxy with its surroundings replaced: [launchFfmpeg] starts a process
@@ -158,8 +160,10 @@ class HlsProxyService {
     required Future<Process?> Function(List<String> args, String workingDir)
         launchFfmpeg,
     required Directory tempDir,
+    required ConnectionGate gate,
     HlsProxyTiming timing = const HlsProxyTiming(),
-  })  : _wifiIp = (() async => '127.0.0.1'),
+  })  : _gate = gate,
+        _wifiIp = (() async => '127.0.0.1'),
         _launchFfmpeg = launchFfmpeg,
         _tempDir = (() async => tempDir),
         _timing = timing;
@@ -174,6 +178,12 @@ class HlsProxyService {
       _launchFfmpeg;
   final Future<Directory> Function() _tempDir;
   final HlsProxyTiming _timing;
+  final ConnectionGate _gate;
+
+  /// Whether the last stream could not be served because the provider had no
+  /// connection to spare.
+  bool get wasRefused => _wasRefused;
+  bool _wasRefused = false;
 
   /// Called when a stream that was being served has ended for good: the channel
   /// stopped sending, or ffmpeg keeps crashing. Not called after [stop].
@@ -198,17 +208,22 @@ class HlsProxyService {
       url: tsStreamUrl,
       launchFfmpeg: _launchFfmpeg,
       timing: _timing,
+      gate: _gate,
     );
     session.onFailed = () {
       if (!identical(_session, session)) return;
       _session = null;
+      _wasRefused = session.isRefused;
       onFailed?.call();
     };
 
     await current?.close();
     if (await session.open(_wifiIp, _tempDir)) return session.hlsUrl;
 
-    if (identical(_session, session)) _session = null;
+    if (identical(_session, session)) {
+      _session = null;
+      _wasRefused = session.isRefused;
+    }
     await session.close();
     return null;
   }
@@ -361,7 +376,9 @@ class _ProxySession {
     required Future<Process?> Function(List<String> args, String workingDir)
         launchFfmpeg,
     required HlsProxyTiming timing,
+    required ConnectionGate gate,
   })  : _launchFfmpeg = launchFfmpeg,
+        _gate = gate,
         _timing = timing;
 
   // HLS shape. A deliberately SHORT window: 2s segments × 5 = ~10s. The
@@ -387,6 +404,10 @@ class _ProxySession {
   final Future<Process?> Function(List<String> args, String workingDir)
       _launchFfmpeg;
   final HlsProxyTiming _timing;
+  final ConnectionGate _gate;
+
+  /// Whether the last attempt found all connections of the account in use.
+  bool isRefused = false;
 
   void Function()? onFailed;
 
@@ -680,7 +701,8 @@ class _ProxySession {
       final client = _client = HttpClient()
         ..connectionTimeout = const Duration(seconds: 10);
       try {
-        final request = await client.getUrl(Uri.parse(url));
+        final address = Uri.parse(url);
+        final request = await client.getUrl(address);
         if (_isClosed) return;
         request.followRedirects = true;
         request.maxRedirects = 5;
@@ -688,8 +710,17 @@ class _ProxySession {
         final response = await request.close().timeout(_timing.answer);
 
         if (response.statusCode < 200 || response.statusCode >= 300) {
+          isRefused = false;
           throw HttpException('status ${response.statusCode}');
         }
+        if (response.redirects.isNotEmpty) {
+          _gate.learn(address);
+        } else if (_gate.isNotice(address)) {
+          // Not the channel, but a video that says so. Keep it off the TV.
+          isRefused = true;
+          throw const HttpException('all connections are in use');
+        }
+        isRefused = false;
         AppLogger.info('HLS proxy: Upstream connected');
 
         // addStream honors backpressure and leaves stdin open when the stream

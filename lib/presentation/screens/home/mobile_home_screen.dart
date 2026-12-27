@@ -14,6 +14,7 @@ import '../../providers/channel_provider.dart';
 import '../../providers/watch_controller.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/cast_provider.dart';
+import '../../widgets/buffering_indicator.dart';
 import '../../widgets/add_playlist_dialog.dart';
 import '../../widgets/cast_device_sheet.dart';
 import '../../widgets/cast_overlay.dart';
@@ -846,7 +847,7 @@ class _MobilePlayerScreenState extends ConsumerState<_MobilePlayerScreen> {
                 if (isPrebuffering || isReconnecting || isBuffering) {
                   status = Center(
                     key: const ValueKey('buffering'),
-                    child: CircularProgressIndicator(
+                    child: BufferingIndicator(
                       color: isReconnecting ? Colors.orange : Colors.white,
                     ),
                   );

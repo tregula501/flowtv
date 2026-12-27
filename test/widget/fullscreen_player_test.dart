@@ -22,7 +22,7 @@ void main() {
     addTearDown(tester.view.reset);
 
     final players = FakePlayers()..alive.add(channel.streamUrl);
-    final container = ProviderContainer(overrides: [players.override]);
+    final container = ProviderContainer(overrides: players.overrides);
     addTearDown(container.dispose);
     container.read(currentChannelProvider.notifier).select(channel);
     final controller = container.read(playerControllerProvider.notifier);

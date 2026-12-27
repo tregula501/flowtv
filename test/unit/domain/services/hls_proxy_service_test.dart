@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flowtv/domain/services/connection_gate.dart';
 import 'package:flowtv/domain/services/hls_proxy_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -91,6 +92,7 @@ void main() {
 
     proxy = HlsProxyService.forTesting(
       tempDir: temp,
+      gate: ConnectionGate(),
       timing: timing,
       launchFfmpeg: (args, workingDir) async {
         final process = await Process.start(dart, [fakeFfmpeg, ...args],
@@ -240,6 +242,38 @@ void main() {
     expect(server.refused(), 0);
   });
 
+  test('keeps the connection limit notice off the TV', () async {
+    final server = await singleSlotServer([const Duration(milliseconds: 50)]);
+    redirects['/a'] = server.url;
+    expect(await proxy.start(url('a')), isNotNull);
+
+    // Another channel, while the provider still counts the one before.
+    redirects.clear();
+    channels['/b'] = sends(forever, (_) {});
+    final b = proxy.start(url('b'));
+    await Future<void>.delayed(const Duration(milliseconds: 1000));
+    expect(processes, hasLength(2));
+    expect(requests.where((r) => r == '/b').length, greaterThan(1));
+
+    redirects['/b'] = server.url;
+    channels.clear();
+    expect(await b, isNotNull);
+    expect(proxy.wasRefused, isFalse);
+  });
+
+  test('says so when all connections stay in use', () async {
+    final server = await singleSlotServer([const Duration(milliseconds: 50)]);
+    redirects['/a'] = server.url;
+    await proxy.start(url('a'));
+    redirects.clear();
+    channels['/b'] = sends(forever, (_) {});
+    expect(await proxy.start(url('b')), isNull);
+    expect(proxy.wasRefused, isTrue);
+
+    expect(await proxy.start(url('dead')), isNull);
+    expect(proxy.wasRefused, isFalse, reason: 'that one is really dead');
+  });
+
   test('deletes what killed casts have left behind, but not itself', () async {
     final old = Directory('${temp.path}/cast_hls/sOLD');
     await old.create(recursive: true);
@@ -373,6 +407,7 @@ void main() {
     final launched = Completer<Process>();
     final slow = HlsProxyService.forTesting(
       tempDir: temp,
+      gate: ConnectionGate(),
       timing: timing,
       launchFfmpeg: (args, workingDir) => launched.future,
     );

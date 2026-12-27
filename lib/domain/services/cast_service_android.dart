@@ -25,8 +25,7 @@ class CastService implements ICastService {
   static CastService get instance => _syncInstance ??= CastService._();
 
   CastService._() {
-    HlsProxyService.instance.onFailed =
-        () => _fail(CastFailure.channelUnavailable);
+    HlsProxyService.instance.onFailed = () => _fail(_proxyFailure);
     _init();
   }
 
@@ -467,6 +466,10 @@ class CastService implements ICastService {
     await HlsProxyService.instance.stop();
   }
 
+  CastFailure get _proxyFailure => HlsProxyService.instance.wasRefused
+      ? CastFailure.noConnection
+      : CastFailure.channelUnavailable;
+
   /// Detect content type from a URL's extension (no network).
   String? _contentTypeFromUrl(String url) {
     final lower = url.toLowerCase();
@@ -574,7 +577,7 @@ class CastService implements ICastService {
         final hlsUrl = await HlsProxyService.instance.start(castUrl);
         if (castId != _castId) return false;
         if (hlsUrl == null) {
-          await _fail(CastFailure.channelUnavailable);
+          await _fail(_proxyFailure);
           return false;
         }
         castUrl = hlsUrl;

@@ -8,6 +8,7 @@ import '../../data/datasources/local/drift/app_database.dart' show Channel;
 import '../../core/utils/logger.dart';
 import '../../core/utils/mpv_buffer_config.dart';
 import '../../core/models/buffer_size.dart';
+import '../../domain/services/connection_gate.dart';
 import 'cast_provider.dart';
 import 'channel_provider.dart';
 import 'player_provider.dart'
@@ -386,6 +387,8 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
         );
       } else {
         player = slot.player!;
+        // The provider would count both streams.
+        await player.stop();
         _updateSlot(
           slotIndex,
           (s) => s.copyWith(
@@ -398,6 +401,17 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
 
       // Players start at full volume. Only the active slot may be heard.
       await player.setVolume(slotIndex == state.activeAudioSlot ? 100 : 0);
+
+      final opened = player;
+      bool isGone() =>
+          _players[slotIndex] != opened ||
+          state.slots[slotIndex].channel?.id != channel.id;
+      await ref.read(connectionGateProvider).wait(
+            channel.streamUrl,
+            isCancelled: isGone,
+          );
+      if (isGone()) return;
+
       await player.open(Media(channel.streamUrl));
       AppLogger.info('MultiView slot $slotIndex: Playing ${channel.name}');
     } catch (e) {
