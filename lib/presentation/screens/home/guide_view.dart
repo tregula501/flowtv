@@ -80,7 +80,8 @@ class GuideRefreshButton extends ConsumerWidget {
       color: compact ? null : FlowColors.of(context).muted,
       tooltip: AppLocalizations.of(context)!.refreshGuide,
       style: iconButtonStyle(context, size: compact ? 48 : 44),
-      onPressed: isLoading ? null : () => refreshGuide(context, ref),
+      // Without an action, it would lose the keyboard.
+      onPressed: isLoading ? () {} : () => refreshGuide(context, ref),
     );
   }
 }

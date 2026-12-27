@@ -770,6 +770,58 @@ void main() {
       );
     });
 
+    testGuide('shows every download, and the buttons keep the keyboard',
+        (tester) async {
+      final updater = _FakeUpdater();
+      final container = await _pump(
+        tester,
+        const HomeScreen(),
+        overrides: [
+          ..._guide,
+          eventListUpdaterProvider.overrideWithValue(updater),
+          epgManagerProvider.overrideWith(_FakeEpgManager.new),
+        ],
+      );
+      final list = container.read(playlistProgressProvider.notifier);
+      final guide = container.read(epgLoadingProvider.notifier);
+      for (final (group, tooltip, start, stop) in [
+        (
+          todayFilterKey,
+          'Update the list of games',
+          () => list.startLoading('Downloading'),
+          list.stopLoading,
+        ),
+        (
+          guideFilterKey,
+          'Update the TV guide',
+          () => guide.setLoading(true),
+          () => guide.setLoading(false),
+        ),
+      ]) {
+        container.read(selectedGroupProvider.notifier).select(group);
+        await tester.pump();
+        await tester.pump();
+        final button = find.byTooltip(tooltip);
+        Finder inButton(Type type) =>
+            find.descendant(of: button, matching: find.byType(type));
+        expect(inButton(CircularProgressIndicator), findsNothing);
+        final focus = Focus.of(tester.element(inButton(Icon)))..requestFocus();
+        await tester.pump();
+
+        start();
+        await tester.pump();
+        expect(inButton(CircularProgressIndicator), findsOneWidget);
+        expect(focus.hasPrimaryFocus, isTrue, reason: tooltip);
+        await tester.tap(button);
+        await tester.pump();
+        stop();
+        await tester.pump();
+        expect(inButton(CircularProgressIndicator), findsNothing);
+      }
+      expect(updater.calls, 0);
+      expect((container.read(epgManagerProvider) as _FakeEpgManager).calls, 0);
+    });
+
     testWidgets('mentions Ctrl+F only where there is a keyboard',
         (tester) async {
       await _pump(tester, const HomeScreen());
