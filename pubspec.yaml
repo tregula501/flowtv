@@ -23,7 +23,7 @@ dependencies:
   media_kit_libs_video: ^1.0.7
 
   # Database - Drift (SQL)
-  drift: ^2.34.0
+  drift: ^2.34.4
 
   # Networking
   dio: ^5.10.0
