@@ -362,16 +362,24 @@ void main() {
     await finish(tester, controller);
   });
 
-  for (final taps in [2, 3]) {
-    testWidgets('$taps quick taps leave fullscreen, also where a button comes '
-        'up', (tester) async {
+  for (final (taps, gap, held) in const [
+    (2, 200, 0),
+    (3, 100, 0),
+    (2, 240, 80),
+  ]) {
+    testWidgets('$taps taps leave fullscreen, also where a button comes up: '
+        '$gap ms apart, held for $held ms', (tester) async {
       final controller = await pumpWatching(tester);
       // Where the button will be, and not yet is.
       final hidden = tester.getCenter(find.byTooltip('Mute'));
       final place = Offset(hidden.dx, 760);
       for (var i = 0; i < taps; i++) {
-        await tester.tapAt(place);
-        await wait(tester, 200 ~/ (taps - 1));
+        final finger = await tester.startGesture(place);
+        await tester.pump(Duration(milliseconds: held));
+        await finger.up();
+        for (var ms = 0; ms < gap; ms += 20) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
       }
       expect(tester.getRect(find.byTooltip('Mute')).contains(place), isTrue);
       final state = container.read(playerControllerProvider);

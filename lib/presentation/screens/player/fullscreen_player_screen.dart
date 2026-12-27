@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -15,7 +16,6 @@ import '../../providers/player_provider.dart';
 import '../../widgets/cast_button.dart';
 import '../../widgets/today/channel_panel.dart';
 import '../../widgets/today/event_tile.dart' show spacePresses;
-import '../../widgets/today/feed_bar.dart' show DoubleClickFilter;
 import '../../widgets/today/player_title.dart';
 import '../../widgets/video_player_controls.dart';
 import 'player_screen.dart';
@@ -30,7 +30,11 @@ class FullscreenPlayerScreen extends ConsumerStatefulWidget {
 
 class _FullscreenPlayerScreenState extends ConsumerState<FullscreenPlayerScreen>
     with AutoHideControls {
-  final _taps = DoubleClickFilter();
+  DateTime? _lastTap;
+
+  /// Whether the tap that is under way is the second one of a double tap. That
+  /// is known when it begins: it may be held for a moment.
+  bool _isSecondTap = false;
 
   /// Runs while a second tap may follow the one that has shown the bars. That
   /// one is for the video, also where a button has just come up.
@@ -64,8 +68,15 @@ class _FullscreenPlayerScreenState extends ConsumerState<FullscreenPlayerScreen>
     return player.isPlaying && !player.hasNoPicture;
   }
 
+  void _onTapDown(TapDownDetails details) {
+    final last = _lastTap;
+    _isSecondTap =
+        last != null && clock.now().difference(last) < kDoubleTapTimeout;
+  }
+
   void _onTap() {
-    if (!_taps.accepts()) {
+    _lastTap = clock.now();
+    if (_isSecondTap) {
       ref.read(playerControllerProvider.notifier).setFullscreen(false);
       return;
     }
@@ -137,7 +148,11 @@ class _FullscreenPlayerScreenState extends ConsumerState<FullscreenPlayerScreen>
         const PlayerVideo(),
 
         // Not with onDoubleTap, which would hold back every single tap.
-        GestureDetector(behavior: HitTestBehavior.opaque, onTap: _onTap),
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: _onTapDown,
+          onTap: _onTap,
+        ),
 
         const PlayerStatus(),
 
