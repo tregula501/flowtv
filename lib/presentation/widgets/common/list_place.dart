@@ -212,6 +212,21 @@ class ListPlace {
     if (_pressed == null) _anchor = null;
   }
 
+  /// The order was changed on purpose. No item is to be followed to its new row.
+  void forget() => _layout = _pressed = _anchor = null;
+
+  void startAtTop() {
+    forget();
+    _offset = 0;
+  }
+
+  /// The list has other rows now, but nobody moves it.
+  void stay(ListLayout layout, {required double viewport}) {
+    if (_layout case final before? when !layout._isLike(before)) forget();
+    _layout = layout;
+    _viewport = viewport;
+  }
+
   /// The list has other rows now. Goes to where the user sees the same as before.
   void follow(ListLayout layout, {required double viewport}) {
     final before = _layout;

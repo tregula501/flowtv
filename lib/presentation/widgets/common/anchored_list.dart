@@ -9,12 +9,16 @@ class AnchoredList extends ConsumerStatefulWidget {
   /// Each [id] has a place of its own, which lasts as long as the page.
   AnchoredList({
     required this.id,
+    this.place,
     this.layout,
     this.playing,
     required this.child,
   }) : super(key: ValueKey(id));
 
   final String id;
+
+  /// Only if something else goes by it as well.
+  final ListPlace? place;
 
   /// For a width. Without it, only the offset is kept.
   final ListLayout Function(double width)? layout;
@@ -31,7 +35,7 @@ class AnchoredList extends ConsumerStatefulWidget {
 }
 
 class _AnchoredListState extends ConsumerState<AnchoredList> {
-  late final ListPlace _place = _findPlace();
+  late final ListPlace _place = widget.place ?? _findPlace();
   ScrollController? _controller;
 
   ListPlace _findPlace() {
