@@ -400,9 +400,6 @@ class _MobileChannelList extends ConsumerWidget {
 
   const _MobileChannelList({required this.showFavoritesOnly});
 
-  /// About one screen, see [ChannelGrid].
-  static const _animatedRows = 12;
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (showFavoritesOnly) {
@@ -459,12 +456,8 @@ class _MobileChannelList extends ConsumerWidget {
     return ListView.builder(
       key: PageStorageKey(storageKey),
       itemCount: channels.length,
-      itemBuilder: (context, index) {
-        final tile = _MobileChannelTile(channel: channels[index], onAir: onAir);
-        return index < _animatedRows
-            ? tile.animatedEntrance(context, index: index)
-            : tile;
-      },
+      itemBuilder: (context, index) =>
+          _MobileChannelTile(channel: channels[index], onAir: onAir),
     );
   }
 }

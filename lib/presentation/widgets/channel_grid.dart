@@ -14,7 +14,6 @@ import '../providers/today_provider.dart';
 import '../providers/watch_controller.dart';
 import 'channel_letter_avatar.dart';
 import 'common/app_error_view.dart';
-import 'common/entrance.dart';
 import 'common/skeleton.dart';
 import 'today/event_card.dart' show pageClicksProvider;
 import 'today/event_labels.dart';
@@ -89,10 +88,6 @@ String? eventSlotLabel(Channel channel, SportEvent? event) {
 class ChannelGrid extends ConsumerWidget {
   const ChannelGrid({super.key});
 
-  /// About one screen. Tiles further down would still be invisible when the user
-  /// scrolls to them.
-  static const _animatedTiles = 20;
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final channels = ref.watch(arrangedChannelsProvider);
@@ -122,7 +117,7 @@ class ChannelGrid extends ConsumerWidget {
       itemCount: channels.length,
       itemBuilder: (context, index) {
         final channel = channels[index];
-        final tile = ChannelTile(
+        return ChannelTile(
           channel: channel,
           isPlaying: channel.id == currentId,
           onAir: onAir,
@@ -131,9 +126,6 @@ class ChannelGrid extends ConsumerWidget {
           onFavoriteToggle: () => press(() =>
               ref.read(channelManagerProvider).toggleFavorite(channel.id)),
         );
-        return index < _animatedTiles
-            ? tile.animatedEntrance(context, index: index)
-            : tile;
       },
     );
   }

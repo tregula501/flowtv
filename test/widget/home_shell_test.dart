@@ -1,6 +1,7 @@
 import 'package:flowtv/app.dart';
 import 'package:flowtv/core/themes/app_theme.dart';
 import 'package:flowtv/core/themes/flow_colors.dart';
+import 'package:flowtv/core/themes/motion.dart';
 import 'package:flowtv/data/datasources/local/drift/app_database.dart'
     show Channel, EpgProgram, Playlist, PlaylistType;
 import 'package:flowtv/domain/entities/guide.dart';
@@ -215,6 +216,7 @@ Future<ProviderContainer> _pump(
   Size size = _pc,
   double textScale = 1,
   ThemeData? theme,
+  bool reduceMotion = true,
   TargetPlatform platform = TargetPlatform.windows,
   List<Channel>? channels,
   List<SportEvent>? events,
@@ -230,7 +232,7 @@ Future<ProviderContainer> _pump(
   tester.view.devicePixelRatio = 1;
   tester.platformDispatcher.textScaleFactorTestValue = textScale;
   tester.platformDispatcher.accessibilityFeaturesTestValue =
-      const FakeAccessibilityFeatures(disableAnimations: true);
+      FakeAccessibilityFeatures(disableAnimations: reduceMotion);
   addTearDown(tester.view.reset);
   addTearDown(tester.platformDispatcher.clearAllTestValues);
 
@@ -1288,6 +1290,71 @@ void main() {
         container.read(arrangedChannelsProvider).map((c) => c.id).take(6),
         channels.map((c) => c.id),
       );
+    });
+
+    testWidgets('is complete in the first frame', (tester) async {
+      final channels = [
+        for (var i = 0; i < 200; i++)
+          listedChannel(i + 1000, 'Channel $i', group: 'News'),
+      ];
+      void expectComplete(String when) {
+        final first = find.text('Channel 0');
+        expect(first.hitTestable(), findsOneWidget, reason: when);
+        for (final fade in tester.widgetList<FadeTransition>(find.ancestor(
+            of: first, matching: find.byType(FadeTransition)))) {
+          expect(fade.opacity.value, 1, reason: when);
+        }
+      }
+
+      final container = await _pump(
+        tester,
+        const HomeScreen(),
+        channels: channels,
+        events: [],
+        reduceMotion: false,
+      );
+      for (final group in ['News', null]) {
+        container.read(selectedGroupProvider.notifier).select(group);
+        await tester.pump();
+        expectComplete('$group');
+      }
+
+      final list = tester
+          .state<ScrollableState>(find.descendant(
+            of: find.byType(ChannelGrid),
+            matching: find.byType(Scrollable),
+          ))
+          .position;
+      list.jumpTo(3000);
+      await tester.pump(const Duration(seconds: 1));
+      list.jumpTo(0);
+      await tester.pump();
+      expectComplete('after scrolling');
+
+      container.read(currentChannelProvider.notifier).select(channels.first);
+      await tester.pump();
+      await _press(tester, LogicalKeyboardKey.keyF);
+      expect(find.byType(ChannelGrid), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expectComplete('after fullscreen');
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 1));
+
+      // The change of the tab is the only movement on a phone.
+      await _pump(
+        tester,
+        const MobileHomeScreen(),
+        channels: channels,
+        events: [],
+        size: _phone,
+        reduceMotion: false,
+      );
+      await tester.tap(find.text('Channels'));
+      await tester.pump();
+      await tester.pump(MotionTokens.base);
+      expectComplete('on a phone');
+      await tester.pump(const Duration(seconds: 1));
     });
 
     testWidgets('idle slots can be read on a phone, too', (tester) async {
