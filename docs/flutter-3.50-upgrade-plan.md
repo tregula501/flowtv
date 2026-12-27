@@ -25,7 +25,7 @@ The bigger problem is not Flutter. The review found bugs that already lose data 
 
 ## Step 1: Fix what is already broken (on 3.41.2)
 
-Small separate PRs, each with tests. Line numbers are as of commit `1cd2983`. **Fixed on 2026-12-26**, except that casting still needs a test on a real TV.
+Small separate PRs, each with tests. Line numbers are as of commit `1cd2983`. **Fixed on 2026-12-26**, and part of version 0.5.0. Casting was tested on a real TV that day.
 
 | # | Bug | Where |
 |---|---|---|
@@ -63,7 +63,7 @@ Install 3.50.4 next to 3.41.2 instead of replacing it, so going back stays easy.
 
 ## Step 3: Newest packages
 
-- **3a:** package_info_plus 10, wakelock_plus 1.8, flutter_secure_storage 11, drift 2.36, flutter_riverpod 3.5, cached_network_image 4, shimmer 4. Remove `flutter_svg` and `collection` (unused). Check that `sqlite3` resolves to 3.3.1 or newer.
+- **3a:** wakelock_plus 1.8, flutter_secure_storage 11, drift 2.36, flutter_riverpod 3.5, cached_network_image 4, shimmer 4. Remove `flutter_svg` (unused). Check that `sqlite3` resolves to 3.3.1 or newer.
 - **3b, on its own:** flutter_chrome_cast 2.0. Needs `compileSdk = 37`. Delete `build/flutter_chrome_cast` first: after a version change its old output causes "Unresolved reference" errors in Kotlin. An earlier version of this plan blamed those on the Kotlin plugin and asked for `android.builtInKotlin=true`. That was wrong. The coroutine workaround in `windows/CMakeLists.txt` can then go.
 - **3c, on its own:** the ffmpeg used for casting, from 7.1.1 to [7.1.5](https://github.com/yearsyan/ffmpeg-android-build/releases/tag/v7.1.5-r2). It fixes known security holes.
 
@@ -90,11 +90,11 @@ Do not use 3.50.0 or 3.50.1. They crash on Windows.
 
 ## Features advertised but not there
 
-These are in the README or store listing today. The upgrade does not affect them. Build them or remove the claims.
+The README and the store listing named these until version 0.5.0, which removed the claims. The upgrade does not affect them.
 
 - **DVR recording:** code exists but no screen leads to it, and its ffmpeg settings would produce broken files
 - **Timeshift, PIN locks and profiles:** not implemented
-- **Xtream movies and series, and the guide for Xtream playlists:** not implemented (live channels only)
+- **Xtream movies and series:** not implemented (live channels only). The app does not find the guide of an Xtream playlist itself. It works if its address is entered under Edit
 - **TV remotes, macOS, Linux, iOS:** not supported by this project
 
 About 1,900 lines of app code are never used, mostly recording and the pop-out player.

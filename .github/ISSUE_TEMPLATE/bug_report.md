@@ -21,6 +21,8 @@ What you expected to happen.
 If applicable, add screenshots.
 
 ## Environment
-- OS: [e.g., Windows 11]
-- App Version: [e.g., 0.1.0]
-- Playlist Type: [M3U / Xtream]
+- Device and system: [e.g., PC with Windows 11, Fire tablet]
+- App version: [Settings > About]
+- Playlist type: [M3U / Xtream]
+
+Please do not post the address of your playlist. It may contain your login.

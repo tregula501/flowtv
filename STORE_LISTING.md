@@ -2,7 +2,7 @@
 
 > **Package:** io.github.tregula501.flowtv
 > **Category:** Video Players & Editors
-> **Version:** 0.3.7
+> **Version:** 0.5.0
 
 ---
 
@@ -22,7 +22,7 @@ FlowTV - IPTV Player
 Play your IPTV playlists with EPG guide, multi-view, Chromecast & favorites.
 ```
 
-(77 characters)
+(76 characters)
 
 ---
 
@@ -37,46 +37,50 @@ IMPORTANT: FlowTV does not provide, host, or include any TV channels or streamin
 
 PLAYLIST SUPPORT
 Add your playlists and start watching in seconds:
- - M3U / M3U8 playlists via URL or local file
- - Xtream Codes API with secure login
+ - M3U / M3U8 playlists by their address
+ - Xtream Codes accounts (live channels). For the TV guide, enter its address under Edit
  - Manage multiple playlists and switch between providers
- - Fast batch import with real-time progress tracking
+ - Refreshed automatically, with a clear message when a playlist cannot be loaded
+
+TODAY
+The app opens with the games that are on now, later today and tomorrow:
+ - Found in the channel names of your playlist
+ - "Try another feed" when a channel freezes
 
 TV GUIDE (EPG)
-A full electronic program guide so you always know what's playing:
- - View current and upcoming programs at a glance
+What is on now and in the evenings to come:
+ - Only the stations of your playlist that have a guide
  - XMLTV-compatible guide with auto-refresh scheduling
  - Program progress indicators and detailed descriptions
- - Synced scrolling EPG grid for easy browsing
+ - A table on tablets, a list on phones
 
 MULTI-VIEW
-Watch up to 4 streams simultaneously on a single screen -- perfect for keeping an eye on multiple channels at once.
+On tablets, watch up to 4 channels at the same time and choose which one you hear. Each channel uses a connection of your plan. (Not available on phones.)
 
 CHROMECAST & CASTING
-Cast any stream to your Chromecast, Fire TV, or other Google Cast-compatible device. Automatic content detection ensures smooth playback on your big screen.
+Cast live channels to your Chromecast or a TV with Google Cast. For channels that are sent as MPEG-TS, the app converts the sound for the TV, which needs a 64-bit device. Other channels, including those of Xtream accounts, go to the TV as they are.
 
 FAVORITES & ORGANIZATION
  - Star your most-watched channels for instant access
  - Browse channels by category and group
- - Full-text search across channels and programs
- - Swipe between channels during playback for quick switching
+ - Search for teams, channels, categories and what is on now
+ - Recently watched channels at hand
 
 PRIVACY-FIRST DESIGN
  - No ads, no analytics, no tracking -- ever
  - No account creation required
- - Xtream credentials encrypted with Android Keystore
+ - Xtream logins kept in secure storage (Android Keystore); channel addresses, which can contain the login, only in the app's private storage
  - All data stays on your device
  - Open-source (GPL v3) -- verify the code yourself
 
 PLAYBACK FEATURES
- - Adaptive HLS/RTMP streaming with auto-quality
- - Configurable buffer size and auto-retry on connection loss
- - Screen wake lock during playback
- - Stream recording on supported platforms (desktop)
+ - Configurable buffer size and automatic reconnecting
+ - With many M3U providers, waits up to 10 seconds for a free connection if your plan allows only a few at once
+ - The screen stays on during playback
 
 CLEAN, MODERN INTERFACE
  - Dark and light themes to suit your environment
- - Material Design 3 with smooth animations
+ - Material Design 3
  - Intuitive navigation designed for touch
 
 ━━━━━━━━━━━━━━━━━━━━━━
@@ -87,7 +91,7 @@ Source code: https://github.com/tregula501/flowtv
 Privacy policy: https://github.com/tregula501/flowtv/blob/main/PRIVACY_POLICY.md
 ```
 
-(Approximately 1,950 characters -- well within the 4,000-character limit)
+(About 2,900 characters, within the 4,000-character limit)
 
 ---
 
@@ -130,7 +134,7 @@ When completing the IARC content rating questionnaire in the Google Play Console
 
 ### Overview Declaration
 - **Does your app collect or share any of the required user data types?** -- **No**
-- **Is all of the user data collected by your app encrypted in transit?** -- **Yes** (all network requests use HTTPS; local credentials encrypted via Android Keystore)
+- **Is all of the user data collected by your app encrypted in transit?** -- **Yes** (the app collects no data and sends none to the developer. Connections to the user's own IPTV servers use HTTPS only if those servers offer it)
 - **Do you provide a way for users to request that their data is deleted?** -- **Yes** (delete playlists in Settings, clear app data, or uninstall)
 
 ### Data Types -- All "No"
@@ -153,7 +157,7 @@ When completing the IARC content rating questionnaire in the Google Play Console
 | Device or other identifiers | No | No | -- |
 
 ### Third-Party Libraries
-FlowTV uses no analytics SDKs, advertising SDKs, or crash-reporting libraries. No data is transmitted to the developer or any third party.
+FlowTV uses no analytics SDKs, advertising SDKs, or crash-reporting libraries. No data is transmitted to the developer. For casting, the app includes Google's Cast SDK, which may report its own use to Google. Check its current data disclosure before submitting the form.
 
 ### Privacy Policy URL
 ```

@@ -2,275 +2,153 @@
 
 # FlowTV
 
-A modern, cross-platform IPTV streaming application with EPG (Electronic Program Guide), DVR capabilities, and multi-view support.
+An IPTV player for Windows and Android that opens with the games that are on now. Bring your own playlist.
 
-![License](https://img.shields.io/badge/license-GPL%20v3-blue.svg)
-![Flutter](https://img.shields.io/badge/Flutter-3.27+-02569B?logo=flutter)
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-lightgrey)
+[![Latest release](https://img.shields.io/github/v/release/tregula501/flowtv)](https://github.com/tregula501/flowtv/releases/latest)
+[![CI](https://github.com/tregula501/flowtv/actions/workflows/ci.yml/badge.svg)](https://github.com/tregula501/flowtv/actions/workflows/ci.yml)
+[![License: GPL v3](https://img.shields.io/badge/license-GPL%20v3-blue.svg)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Android-lightgrey)
+
+FlowTV does not come with any channels. You need a playlist from a service that you are allowed to use.
 
 ## Features
 
-### Core Features
-- **M3U Playlist Support** - Import playlists via URL, edit metadata, and manage multiple profiles
-- **Xtream Codes API** - Full support for Live TV, VOD, and Series
-- **EPG Integration** - Program schedules from XMLTV guides, updated automatically
-- **Multi-Playlist Profiles** - Switch between different IPTV providers
-- **Batch Import Optimization** - Fast playlist and EPG loading with real-time progress
+### Finding something to watch
+- **Today** - The app opens with the games that are on now, later today and tomorrow. It finds them in the channel names of your playlist, and the TV guide adds regular channels that show the same game. When a channel freezes, **Try another feed** goes to the next one. If the names mention no games, you see your favorites and recently watched channels.
+- **TV guide** - What is on now and in the evenings to come, for the stations of your playlist that have a guide. A table on PCs and tablets, also next to the player if there is enough room, and otherwise a list, as on phones.
+- **Search** - Teams, channels, categories and what is on now.
+- **Favorites and recently watched channels** - They stay when the playlist is refreshed.
 
-### Playback
-- **Adaptive Streaming** - HLS/RTMP with auto-quality adjustment
-- **Buffer Management** - Configurable prebuffering and auto-retry on connection loss
-- **DVR Recording** - Record live TV to local storage
-- **Timeshift** - Pause and rewind live TV
-- **Multi-View** - Watch up to 4 channels simultaneously
+### Watching
+- **Reconnects by itself** when a stream drops (not in Multi-View). With many M3U providers it also waits up to 10 seconds for a free connection if your plan allows only a few at once.
+- **Multi-View** on PCs and tablets - Up to 4 channels at the same time. You choose which one you hear. Each channel uses a connection of your plan.
+- **Fullscreen with a channel list**, and picture-in-picture on Windows.
+- **Buffer size** from 3 to 60 seconds (30 on Android), for connections that are not always steady.
+- **Audio tracks, subtitles and quality** can be chosen on PCs and tablets, if the channel offers them.
+- **Casting from Android** to Chromecast and TVs with Google Cast, also with the screen off. For channels sent as MPEG-TS the sound is converted for the TV. HLS channels (`.m3u8`), such as those of Xtream accounts, go to the TV as they are.
 
-### User Experience
-- **Today Screen** - Opens with the games that are on now, later today and tomorrow, found in the channel names of your playlist and in the TV guide. Each game lists all channels that show it, so you can try another feed when one freezes
-- **TV Guide** - What is on now and in the evenings to come, on the stations of your playlist that have a guide. A table on PCs and tablets, also next to the player, and a list where there is less room. Games are named by their teams where the channel names or the guide tell them
-- **TiviMate-Inspired UI** - Clean, intuitive interface with dark and light themes
-- **Progress Indicators** - Real-time progress bars for EPG and playlist loading
-- **Playlist Management** - Edit, refresh, and manage playlists with visual feedback
-- **Full Keyboard Navigation** - Desktop-optimized controls
-- **D-Pad Navigation** - Ready for TV remotes
-- **Search** - Find teams, channels, categories and what is on now
-- **Favorites** - Quick access to your preferred channels
+### Playlists
+- **M3U addresses and Xtream Codes accounts** (live channels).
+- **Several playlists** - One of them is active. A click switches to another.
+- **Always up to date** - The playlist and the guide are refreshed by themselves. If a playlist cannot be loaded, FlowTV says so, and why.
 
-### Casting
-- **Chromecast Support** - Cast live TV to Chromecast and Fire TV devices
-- **Automatic HLS Detection** - Smart content type detection for Xtream streams
-- **Device Discovery** - Auto-discover Cast devices on your network
-- **Cast Controls** - Play, pause, stop, and volume control from the app
+### Privacy
+- No account and no ads. FlowTV sends nothing to its developer. The Android app contains Google's Cast library, which may report its own use to Google.
+- The login of an Xtream account is kept in the secure storage of the system. It is also part of the addresses of its channels. Those are stored in the app's own database, like the address of an M3U playlist, which may contain a login too. The database is not encrypted.
+- Logins are removed from logs and error messages.
 
-### Privacy & Security
-- **No Account Required** - Works entirely offline
-- **No Analytics** - Your viewing habits stay private
-- **Encrypted Credentials** - Xtream API passwords stored with platform-secure encryption
-- **Credential Redaction** - Passwords automatically stripped from logs
-- **Parental Controls** - PIN-protected profiles and channel locks
+More in the [privacy policy](PRIVACY_POLICY.md).
 
 ## Installation
 
-### Pre-built Releases (Recommended)
+Download the files from the [latest release](https://github.com/tregula501/flowtv/releases/latest).
 
-Download the latest release for your platform from the [Releases](../../releases) page:
+| Platform | File | How |
+|----------|------|-----|
+| Windows 10 or 11 (64-bit) | `flowtv-x.x.x-windows-x64.zip` | Extract it to a folder of its own and start `flowtv.exe` |
+| Android 7 or newer: phones, tablets, Fire tablets | `flowtv-x.x.x.apk` | Open it on the device and allow the installation |
 
-| Platform | Download |
-|----------|----------|
-| Windows | `FlowTV-x.x.x-windows.zip` |
-| macOS | `FlowTV-x.x.x-macos.dmg` |
-| Linux | `FlowTV-x.x.x-linux.AppImage` |
-| Android | `FlowTV-x.x.x-android.apk` |
+To update, extract the new version over the old one, or open the new APK. Playlists, favorites and settings stay.
 
-### Build from Source
+If Windows reports a missing file such as `MSVCP140.dll`, install the [Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 
-#### Prerequisites
-
-1. **Flutter SDK** (3.27 or later)
-   ```bash
-   # Download from https://docs.flutter.dev/get-started/install
-   # Add to PATH
-   flutter --version
-   ```
-
-2. **Platform-specific requirements:**
-   - **Windows:** Visual Studio 2022 with "Desktop development with C++" workload
-   - **macOS:** Xcode 15+
-   - **Linux:** `clang`, `cmake`, `ninja-build`, `pkg-config`, `libgtk-3-dev`
-
-#### Build Steps
-
-```bash
-# Clone the repository
-git clone https://github.com/YOUR_USERNAME/flowtv.git
-cd flowtv
-
-# Install dependencies
-flutter pub get
-
-# Generate code (Drift, Riverpod, Freezed)
-dart run build_runner build --delete-conflicting-outputs
-
-# Run in development mode
-flutter run -d windows  # or macos, linux
-
-# Build release
-flutter build windows --release
-```
+Casting needs a device with Google Play services, and a 64-bit ARM processor for most channels. Nearly all current Android phones and tablets have both. Fire tablets come without Google Play services.
 
 ## Usage
 
-### Adding a Playlist
+### Adding a playlist
 
-1. Open FlowTV
-2. Go to **Settings** > **Playlists**
-3. Click **Add Playlist**
-4. Choose method:
-   - **URL**: Paste your M3U playlist URL (with optional EPG URL)
-   - **File**: Select a local `.m3u` or `.m3u8` file
-   - **Xtream**: Enter server URL, username, and password
-5. Watch the progress bar as channels are imported
-6. Once complete, the playlist will be ready to use
+1. On the first start, choose **Add Playlist** on the start page. Later you find it in **Settings** under **Playlists**.
+2. Choose **M3U URL** and enter a name and the address of your playlist, or choose **Xtream Codes** and enter a name, the server, the user name and the password.
+3. If your provider has a separate address for the TV guide, enter it under **EPG URL**. Many M3U playlists already contain it. For an Xtream account, add it afterwards with **Edit** in the menu next to the playlist.
 
-### Managing Playlists
+The first playlist is active at once. If you add another, click it to switch to it.
 
-- **Set Active**: Switch between loaded playlists
-- **Edit**: Modify playlist name, URL, or EPG URL
-- **Refresh**: Re-download channels from the source URL
-- **Delete**: Remove a playlist and all its channels
+### Managing playlists
 
-### Loading EPG
+In **Settings**, under **Playlists**:
 
-1. Ensure your playlist has an EPG URL configured (auto-detected or manually set)
-2. The guide is downloaded by itself and shown under **TV Guide**. The refresh button next to its title downloads it again
-3. **Settings** > **TV Guide (EPG)** shows the progress of a download and sets how often the guide is updated
+- **Click a playlist** to make it the active one.
+- The menu next to it has **Set Active**, **Edit**, **Refresh** and **Delete**. A new address loads its channels when you save it. **Delete** removes the playlist and its favorites at once, without asking.
+- **Refresh playlists on launch** can be turned off. Then the list of games is no longer updated by itself while the app is open either.
 
-### Keyboard Shortcuts (Desktop)
+If "update failed" appears on the start page or next to a playlist, the reason is shown with the playlist in the settings. Often the address has changed or the login in it has expired. The user name and password of an Xtream account cannot be edited: if they have changed, add the account again and delete the old one.
+
+### Keyboard shortcuts on a PC
 
 | Key | Action |
 |-----|--------|
-| `Space` | Play/Pause |
-| `F` | Toggle Fullscreen |
-| `C` | Show/Hide the Channel List (in Fullscreen) |
-| `Backspace` | Back to the Previous Channel |
-| `M` | Mute/Unmute |
-| `A` | Change the Aspect Ratio |
-| `P` | Picture-in-Picture |
-| `Ctrl+F` | Search, then `Enter` for the First Result |
-| Arrow Keys, `Enter` | Move Through the TV Guide, Watch or Read About a Program |
-| `Esc` | Clear the Search, Close the Channel List, Exit Fullscreen |
-| `1-4` | Choose which Channel You Hear (in Multi-View) |
+| `Space` | Play or pause |
+| `F` | Fullscreen |
+| `C` | Show or hide the channel list (in fullscreen) |
+| `Backspace` | Back to the previous channel |
+| `M` | Mute |
+| `A` | Change the aspect ratio |
+| `P` | Picture-in-picture |
+| `Ctrl+F` | Search (not in fullscreen). `Enter` goes to the first result, `Enter` again opens it |
+| `Tab`, then arrow keys and `Enter` | Go to the TV guide and move through it, watch or read about a program |
+| `Esc` | Clear the search while the cursor is in it, close the channel list, leave fullscreen, close Multi-View or the settings |
+| `1` to `4` | Choose which channel you hear (in Multi-View) |
 
-## Project Structure
+## Building from source
+
+You need [Flutter](https://docs.flutter.dev/get-started/install) **3.41.2**, the version that CI uses, and
+
+- for Windows: Visual Studio with the workload "Desktop development with C++"
+- for Android: the Android SDK and JDK 21
+
+```bash
+git clone https://github.com/tregula501/flowtv.git
+cd flowtv
+flutter pub get
+
+# The code for the database is generated
+dart run build_runner build --delete-conflicting-outputs
+
+flutter run -d windows
+
+flutter build windows --release
+flutter build apk --release
+```
+
+Before opening a pull request, run `flutter analyze` and `flutter test`. CI does the same and builds both platforms.
+
+### Project structure
 
 ```
 lib/
-├── core/           # Constants, themes, utilities, extensions
-│   ├── constants/  # App-wide constants
-│   ├── errors/     # Exception types
-│   └── utils/      # Logger, retry helper, secure storage
-├── data/           # Data sources, repositories, parsers
-│   ├── datasources/
-│   │   ├── local/  # Drift database, local storage
-│   │   └── remote/ # M3U parser, XMLTV parser, Xtream API client
-│   └── repositories/  # EPG and Playlist repositories
-├── domain/         # Business logic services
-│   └── services/   # Cast, FFmpeg, player services
-├── presentation/   # UI screens, widgets, providers
-│   ├── providers/  # Riverpod state management
-│   ├── screens/    # App screens (home, player, settings, etc.)
-│   └── widgets/    # Reusable UI components
-├── l10n/           # Localization files
-└── platform/       # Platform-specific code
+├── core/           # Themes, errors, logging, time zones, helpers
+├── data/           # Database (Drift), downloads and parsers (M3U, XMLTV, Xtream)
+├── domain/         # Games and guide, casting, connection handling
+├── l10n/           # Texts (English)
+└── presentation/   # Screens, widgets and Riverpod providers
 ```
 
-## Technical Stack
+### Built with
 
-### Database & State Management
-- **Drift** - Type-safe SQL database with reactive queries and schema migrations
-- **Riverpod 3.x** - Provider-based state management with scoped access
-- **Freezed** - Code generation for immutable models
+- [Flutter](https://flutter.dev) and [Riverpod](https://riverpod.dev)
+- [media_kit](https://github.com/media-kit/media-kit) (libmpv) for playback
+- [Drift](https://drift.simonbinder.eu) (SQLite) for storage
+- [flutter_chrome_cast](https://pub.dev/packages/flutter_chrome_cast) and FFmpeg for casting
 
-### Data & Parsing
-- **M3U Parser** - Full attribute extraction (tvg-id, logo, group-title, etc.)
-- **XMLTV Parser** - EPG guide parsing with timezone support
-- **Xtream Codes API** - Full client with authentication, categories, and stream URLs
-- **Batch Imports** - Optimized bulk database inserts for performance
+## Not there yet
 
-### Media & Casting
-- **media_kit (libmpv)** - High-performance video playback with HLS/RTMP
-- **flutter_chrome_cast** - Chromecast device discovery and media casting (Android/iOS)
-- **FFmpeg** - DVR recording to local storage
+These are ideas, not promises:
 
-### UI & UX
-- **Flutter 3.27+** - Cross-platform framework
-- **Material 3** - Modern design system
-- **Responsive Layout** - Desktop sidebar + mobile bottom navigation
-- **flutter_secure_storage** - Platform-encrypted credential storage
-
-### Performance Optimizations
-- **Batch Insert Operations** - Reduces 435,000+ individual DB calls to ~435 batch operations
-- **Progress Tracking** - Real-time UI updates during long operations
-- **Auto-retry with Exponential Backoff** - Handles connection failures gracefully
-- **Configurable Buffering** - Prebuffer and auto-retry strategies
-
-## Recent Updates (v0.2.5)
-
-### Security & Code Quality
-- Encrypted credential storage with `flutter_secure_storage`
-- Comprehensive code review addressing 25 issues across security, memory management, and architecture
-- URL credential redaction in logger to prevent password leaks
-- Log level filtering (`AppLogger.setLevel()`)
-
-### Chromecast Support
-- Cast live TV to Chromecast, Fire TV, and other Cast-compatible devices
-- Automatic content type detection for Xtream Codes streams
-- Cast controls (play, pause, stop, volume) from within the app
-- Audio-only devices automatically filtered from device list
-
-### Architecture Improvements
-- Shared `ICastService` interface with platform-specific implementations
-- Exponential backoff retry for all network operations (M3U, XMLTV, Xtream API)
-- Database schema migration framework (v1 to v2 with EPG index)
-- Fixed memory leaks in FocusNode, StreamSubscription, and Timer lifecycle management
+- Recording, and pausing live TV for longer than the buffer lasts
+- Movies and series of Xtream accounts, and their TV guide without entering its address by hand
+- Multi-View, and choosing subtitles and audio tracks, on phones
+- Profiles with a PIN
+- Android TV and remote controls, macOS, Linux and iOS
 
 ## Contributing
 
-We welcome contributions! Please see [CONTRIBUTING.md](docs/CONTRIBUTING.md) for guidelines.
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
-## Roadmap
-
-### Completed
-- [x] Phase 1: Core M3U playback
-  - M3U/M3U8 parser with full attribute support
-  - Favorites system, channel search and filtering, category organization
-- [x] Phase 2: EPG & Xtream Codes
-  - XMLTV EPG parsing and storage (Drift database)
-  - Batch import optimization with progress tracking
-  - TV guide as a table with stations and times that stay in view, and as a list on phones
-  - Xtream Codes API integration (live TV, VOD, series)
-  - Buffer size configuration and auto-retry on stream failures
-- [x] Phase 3: DVR & Multi-view
-  - FFmpeg-based recording to local storage
-  - Multi-view (up to 4 channels simultaneously)
-  - Recording management UI
-- [x] Phase 4: Mobile & Casting
-  - Android mobile-optimized UI with bottom navigation
-  - Chromecast / Fire TV casting support
-  - Resizable player panel on desktop
-  - Pop-out player windows
-
-### Planned
-- [ ] Phase 5: Profiles & Parental controls
-  - PIN-protected profiles
-  - Channel locks and restrictions
-  - Viewing history
-- [ ] Phase 6: Advanced features
-  - Subtitle/audio track selection
-  - Streaming quality selection
-  - Recording playback
-  - iOS support
-  - Custom HTTP headers
+Bug reports and ideas are welcome: [report a bug](https://github.com/tregula501/flowtv/issues/new?template=bug_report.md) or [suggest a feature](https://github.com/tregula501/flowtv/issues/new?template=feature_request.md). Please never post the address of your playlist, because it may contain your login. For security problems, see [SECURITY.md](SECURITY.md).
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0 - see the [LICENSE](LICENSE) file for details.
+FlowTV is free software under the [GNU General Public License v3.0](LICENSE).
 
 ## Disclaimer
 
-FlowTV is a media player application. It does not provide any TV content. Users are responsible for ensuring they have the legal right to access any content they stream through this application.
-
-## Support
-
-- [Report a Bug](../../issues/new?template=bug_report.md)
-- [Request a Feature](../../issues/new?template=feature_request.md)
-- [Discussions](../../discussions)
-
----
-
-Made with Flutter
+FlowTV is a media player. It does not provide any TV content. You are responsible for having the right to watch what you open with it.

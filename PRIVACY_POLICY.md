@@ -1,6 +1,6 @@
 # FlowTV Privacy Policy
 
-**Effective date:** March 15, 2026
+**Effective date:** December 27, 2026
 
 This privacy policy explains how FlowTV ("the app", "we", "our") handles your data. FlowTV is a free, open-source IPTV player developed by tregula501. The full source code is publicly available under the GPL v3 license at [github.com/tregula501/flowtv](https://github.com/tregula501/flowtv), so you can verify every claim in this policy yourself.
 
@@ -12,7 +12,7 @@ We wrote this policy in plain language because you deserve to understand it with
 
 **None.** FlowTV does not collect, transmit, or share any personal data with the developer or any third party. There are no analytics, no crash reporting, no telemetry, no advertising, and no tracking of any kind.
 
-The app does store data **locally on your device** to function. That data never leaves your device except when sent to IPTV servers that *you* configure.
+The app does store data **locally on your device** to function. That data never leaves your device, except when it is sent to the servers of your playlists, or to a TV that you cast to. The TV gets the name, category and logo address of the channel and, for many channels, its stream address, which can contain your login.
 
 ## 2. Data Stored on Your Device
 
@@ -20,11 +20,10 @@ The following data is created and stored entirely on your device:
 
 | Data | Storage method | Purpose |
 |------|---------------|---------|
-| Xtream API usernames and passwords | Encrypted device storage (Android Keystore / iOS Keychain / OS-level secure storage) | Authenticating with your IPTV servers |
-| Playlist URLs (M3U) | Local SQLite database | Loading your channel lists |
+| Xtream usernames and passwords | Encrypted in the secure storage of the system (Android Keystore, Windows DPAPI). The channel addresses in the local database contain them as well, and the app does not encrypt that database | Logging in to your IPTV servers |
+| Playlist and guide URLs (M3U, XMLTV), which may contain your login | Local SQLite database, not encrypted by the app | Loading your channel lists and guide |
 | Channel lists and EPG data | Local SQLite database | Displaying channels and TV guide |
 | Favorites and viewing history | Local SQLite database | Personalizing your experience |
-| User profiles | Local SQLite database | Supporting multiple users on one device |
 | App settings | Local SQLite database | Remembering your preferences |
 | Cached channel logos | Local image cache | Displaying logos without re-downloading |
 
@@ -32,7 +31,7 @@ The following data is created and stored entirely on your device:
 
 ## 3. Network Connections
 
-FlowTV connects to the internet only when you ask it to, and only to servers you have configured. Specifically:
+FlowTV connects only to servers that you have configured or that your playlists name. It does so when you watch something, when it shows channels whose logos it does not have yet, and by itself to keep your playlists and the TV guide up to date. You can turn off both updates in the settings. Specifically:
 
 - **Your IPTV servers** -- to fetch playlists, EPG/guide data, and stream video content.
 - **Image URLs from your playlists/EPG** -- to download and cache channel logos.
@@ -43,19 +42,19 @@ FlowTV **never** connects to any server operated by the developer. There is no "
 ## 4. Third-Party Services
 
 ### Google Cast (Chromecast)
-If you use the casting feature, the app communicates with Google Cast-compatible devices on your local network. This interaction is governed by [Google's Privacy Policy](https://policies.google.com/privacy). Casting is entirely optional and initiated only by you.
+On Android, the app contains Google's Cast library, which starts with the app. When you cast, it connects to the TV in your network, and the TV loads Google's player from the internet. Google's library may report its own use to Google. FlowTV does not receive any of this. This interaction is governed by [Google's Privacy Policy](https://policies.google.com/privacy). Casting is entirely optional and initiated only by you.
 
 ### Your IPTV Providers
 When you add an Xtream Codes server or M3U playlist URL, the app connects to that provider's server. The data shared with those servers (such as your credentials) is governed by your agreement with that provider, not by this policy. We have no relationship with your IPTV providers and no control over their data practices.
 
-No other third-party services, SDKs, or libraries in the app transmit data externally.
+The app uses no other third-party services.
 
 ## 5. Security
 
 We take reasonable steps to protect your data:
 
-- **Credentials are encrypted** using your platform's secure storage (Android Keystore, iOS Keychain, or equivalent OS-level mechanisms).
-- **All data stays on your device** and is protected by your device's own security (lock screen, encryption, etc.).
+- **Xtream logins are encrypted** in the secure storage of the system (Android Keystore, Windows DPAPI). The addresses of playlists, guides and channels, which often contain the login too, are in the app's database and are not encrypted by the app.
+- **FlowTV does not upload your data anywhere.** It is protected by your device's own security. On Windows, the database is in the folder `flowtv` in your Documents folder. If OneDrive backs up that folder, it also copies the database.
 
 ### Important Security Notices
 
@@ -67,9 +66,9 @@ We take reasonable steps to protect your data:
 Your data stays on your device for as long as you keep it there. You are in full control.
 
 **To delete your data:**
-- Remove individual playlists or profiles from within the app settings.
-- Clear the app's data through your device's system settings.
-- Uninstall the app.
+- Remove a playlist in the settings. This deletes its address, login, channels, favorites and watch history. Its TV guide programs stay until the next guide update, and its channel logos stay in the image cache for a while.
+- On Android: clear the app's data in the system settings, or uninstall the app.
+- On Windows: close the app, then delete the folder `flowtv` in your Documents folder and the folder `%APPDATA%\com.example\flowtv`. Deleting the program folder alone does not delete your data.
 
 Once deleted, the data is gone. We have no backups because we never had your data in the first place.
 
