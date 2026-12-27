@@ -75,7 +75,8 @@ class PlayerTitle extends ConsumerWidget {
         if (detail != null)
           Text(
             detail,
-            maxLines: 1,
+            // On a narrow phone the number of the feed takes the room.
+            maxLines: overVideo ? 2 : 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: overVideo ? Colors.white : FlowColors.of(context).muted,

@@ -511,6 +511,24 @@ void main() {
       expect(tester.getRect(reason).top, greaterThan(place.bottom));
     });
 
+    testWidgets('the reason for a long wait is as large as other texts',
+        (tester) async {
+      final app = await pumpPanel(tester, textScale: 1.5);
+      app.player.show(
+          const PlayerState(isBuffering: true, isWaitingForConnection: true));
+      await app.wait(300);
+      final reason = find.textContaining('Waiting for a free one');
+      final shown = tester.getRect(reason);
+      expect(shown.size, tester.getSize(reason), reason: 'not made smaller');
+      expect(
+        shown.top,
+        greaterThan(
+            tester.getRect(find.byType(CircularProgressIndicator)).bottom),
+      );
+      expect(shown.bottom,
+          lessThanOrEqualTo(tester.getRect(find.byType(Video)).bottom));
+    });
+
     testWidgets('survives a window that is tiny for a moment', (tester) async {
       final app = await pumpPanel(tester);
       final video = tester.element(find.byType(Video));
@@ -1096,6 +1114,14 @@ void main() {
           reason: tooltip,
         );
       }
+    });
+
+    testWidgets('the title has room for the feed and the time', (tester) async {
+      // The letters of the tests are twice as wide as real ones.
+      await pumpPhone(tester, size: const Size(430, 844));
+      final detail = tester.renderObject<RenderParagraph>(
+          find.text('Feed 1 of 4, NFL, started 7:00 PM'));
+      expect(detail.didExceedMaxLines, isFalse);
     });
 
     testWidgets('a button without a text has a name for screen readers',
