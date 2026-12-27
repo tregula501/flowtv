@@ -8,22 +8,46 @@ import '../../../core/themes/flow_colors.dart';
 import '../../../data/datasources/local/drift/app_database.dart' show Channel;
 import '../../../domain/entities/sport_event.dart';
 import '../../../l10n/app_localizations.dart';
+import '../../providers/cast_provider.dart';
 import '../../providers/channel_provider.dart';
+import '../../providers/player_provider.dart';
 import '../../providers/today_provider.dart';
 import '../../providers/watch_controller.dart';
 import '../video_player_controls.dart' show MenuChoice, PlayerButtonTheme;
 
+/// Watch [channel]. If it is on already it is left alone, as opening it again
+/// would only interrupt it, unless it has failed or was paused.
+void openChannel(WidgetRef ref, Channel channel) {
+  final isCurrent = ref.read(currentChannelProvider)?.id == channel.id;
+  // The provider is still closing the connection of the TV.
+  if (isCurrent && ref.read(watchControllerProvider).isBringingBack) return;
+  final isLoaded = isCurrent &&
+      // The watch controller knows itself what to do about a TV.
+      !ref.read(castControllerProvider).isConnected &&
+      ref.read(playerControllerProvider).error == null &&
+      ref.read(playerControllerProvider.notifier).currentChannel != null;
+  if (!isLoaded) {
+    ref.read(watchControllerProvider).watch(channel);
+    return;
+  }
+  final player = ref.read(playerControllerProvider.notifier);
+  if (!player.isPlaybackWanted) player.play();
+}
+
 /// Watch [event], or stay on it with the feed the user has picked.
 void openEvent(WidgetRef ref, SportEvent event) {
-  if (ref.read(currentEventProvider)?.id == event.id) return;
-  final currentId = ref.read(currentChannelProvider)?.id;
+  final current = ref.read(currentChannelProvider);
   final isWaiting = event.start.isAfter(ref.read(nowProvider));
-  if (isWaiting && event.feedIndexOf(currentId) != -1) return;
+  final isOn = ref.read(currentEventProvider)?.id == event.id ||
+      isWaiting && event.feedIndexOf(current?.id) != -1;
   // A TV channel can be a feed of two events. If it is on already, it shows the
   // other one.
-  final feed =
-      event.feeds.firstWhereOrNull((feed) => feed.channel.id != currentId);
-  if (feed != null) ref.read(watchControllerProvider).watch(feed.channel);
+  final channel = isOn
+      ? current
+      : event.feeds
+          .firstWhereOrNull((feed) => feed.channel.id != current?.id)
+          ?.channel;
+  if (channel != null) openChannel(ref, channel);
 }
 
 /// For lists in which the pressed row moves away. Whoever double clicks would
@@ -158,10 +182,7 @@ class _FeedMenu extends ConsumerWidget {
             value: feed.channel,
           ),
       ],
-      onSelected: (channel) {
-        if (channel.id == ref.read(currentChannelProvider)?.id) return;
-        ref.read(watchControllerProvider).watch(channel);
-      },
+      onSelected: (channel) => openChannel(ref, channel),
     );
   }
 }

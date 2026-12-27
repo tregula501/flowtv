@@ -37,6 +37,9 @@ mixin HomeSearch<T extends ConsumerStatefulWidget> on ConsumerState<T> {
 
   /// For the back button. Returns whether there was a search to close.
   bool closeSearch();
+
+  /// For the back button. Returns whether another page was open.
+  bool goToToday();
 }
 
 /// The search field gets a thick outline while it has the keyboard. The theme

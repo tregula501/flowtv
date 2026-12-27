@@ -11,6 +11,8 @@ import 'package:flowtv/presentation/providers/channel_panel_provider.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/providers/today_provider.dart';
+import 'package:flowtv/presentation/providers/watch_controller.dart';
+import 'package:flowtv/presentation/screens/player/fullscreen_player_screen.dart';
 import 'package:flowtv/presentation/screens/player/mobile_player_screen.dart';
 import 'package:flowtv/presentation/screens/player/player_screen.dart';
 import 'package:flowtv/presentation/widgets/today/channel_panel.dart';
@@ -116,6 +118,10 @@ class _Cast extends CastControllerNotifier {
       state = state.copyWith(sessionState: _session(failure: failure));
 
   @override
+  Future<void> disconnect() async =>
+      state = state.copyWith(sessionState: const CastSessionState());
+
+  @override
   Future<void> releaseStream() async {}
 
   @override
@@ -181,7 +187,8 @@ class _App {
   int? get currentId => container.read(currentChannelProvider)?.id;
 
   /// The ids of the channels that were opened on this device.
-  List<String> get opened => players.created.single.opened;
+  List<String> get opened =>
+      [for (final player in players.created) ...player.opened];
 
   Future<void> wait([int ms = 600]) async {
     for (var i = 0; i < ms; i += 50) {
@@ -414,9 +421,11 @@ void main() {
             PlayerState(isPrebuffering: true),
             PlayerState(isReconnecting: true, retryAttempt: 1),
             PlayerState(
-              error: 'The channel is not sending any data. '
-                  'It may be offline right now, or the address is wrong.',
+              isReconnecting: true,
+              retryAttempt: 1,
+              isWaitingForConnection: true,
             ),
+            PlayerState(error: 'Failed', hadPicture: true),
           ]) {
             app.player.show(state);
             await app.wait(300);
@@ -437,17 +446,87 @@ void main() {
     testWidgets('an error never shows the address, which has the login in it',
         (tester) async {
       final semantics = tester.ensureSemantics();
-      final app = await pumpPanel(tester);
-      app.player.show(const PlayerState(
-          error: 'Failed to open http://tv.example/somebody/secret/1.ts'));
-      await app.wait(300);
-      expect(find.text('This channel is not sending anything right now.'),
-          findsOneWidget);
-      for (final part in ['tv.example', 'somebody', 'secret']) {
-        expect(find.textContaining(part), findsNothing);
-        expect(find.bySemanticsLabel(RegExp(part)), findsNothing);
+      for (final screen in [
+        const PlayerScreen(),
+        const FullscreenPlayerScreen(),
+        MobilePlayerScreen(channel: _espn, onBack: () {}),
+      ]) {
+        final app =
+            await pumpPlayer(tester, screen, size: const Size(410, 750));
+        app.player.show(const PlayerState(
+            error: 'Failed to open http://tv.example/somebody/secret/1.ts'));
+        await app.wait(300);
+        expect(find.text('This channel is not sending anything right now.'),
+            findsOneWidget);
+        for (final part in ['tv.example', 'somebody', 'secret']) {
+          expect(find.textContaining(part), findsNothing);
+          expect(find.bySemanticsLabel(RegExp(part)), findsNothing);
+        }
+        await tester.pumpWidget(const SizedBox());
       }
       semantics.dispose();
+    });
+
+    testWidgets('an error after a picture says that the connection was lost',
+        (tester) async {
+      final app = await pumpPanel(tester);
+      app.player.show(const PlayerState(error: 'Failed', hadPicture: true));
+      await app.wait(300);
+      final text = find.text('The connection was lost. '
+          'This channel is not sending anything right now.');
+      expect(text, findsOneWidget);
+      app.player.show(const PlayerState(isBuffering: true));
+      await app.wait(100);
+      expect(text, findsOneWidget, reason: 'it does not change while it fades');
+    });
+
+    testWidgets('a reconnect says why it takes longer', (tester) async {
+      final app = await pumpPanel(tester);
+      app.player.show(const PlayerState(isReconnecting: true, retryAttempt: 1));
+      await app.wait(300);
+      expect(find.text('Attempt 1 of 3'), findsOneWidget);
+      app.player.show(const PlayerState(
+        isReconnecting: true,
+        retryAttempt: 1,
+        isWaitingForConnection: true,
+      ));
+      await app.wait(300);
+      expect(find.text('Attempt 1 of 3'), findsNothing);
+      expect(find.textContaining('Waiting for a free one'), findsOneWidget);
+    });
+
+    testWidgets('the reason for a long wait does not move the circle',
+        (tester) async {
+      final app = await pumpPanel(tester);
+      final circle = find.byType(CircularProgressIndicator);
+      app.player.show(const PlayerState(isBuffering: true));
+      await app.wait(300);
+      final place = tester.getRect(circle);
+      expect(place.center, tester.getCenter(find.byType(Video)));
+      app.player.show(
+          const PlayerState(isBuffering: true, isWaitingForConnection: true));
+      await app.wait(300);
+      expect(tester.getRect(circle), place);
+      final reason = find.textContaining('Waiting for a free one');
+      expect(tester.getRect(reason).top, greaterThan(place.bottom));
+    });
+
+    testWidgets('the reason for a long wait is as large as other texts',
+        (tester) async {
+      final app = await pumpPanel(tester, textScale: 1.5);
+      app.player.show(
+          const PlayerState(isBuffering: true, isWaitingForConnection: true));
+      await app.wait(300);
+      final reason = find.textContaining('Waiting for a free one');
+      final shown = tester.getRect(reason);
+      expect(shown.size, tester.getSize(reason), reason: 'not made smaller');
+      expect(
+        shown.top,
+        greaterThan(
+            tester.getRect(find.byType(CircularProgressIndicator)).bottom),
+      );
+      expect(shown.bottom,
+          lessThanOrEqualTo(tester.getRect(find.byType(Video)).bottom));
     });
 
     testWidgets('survives a window that is tiny for a moment', (tester) async {
@@ -528,6 +607,14 @@ void main() {
       expect(app.currentId, 103);
       expect(find.text('Feed 4 of 4'), findsOneWidget);
       await app.finish();
+    });
+
+    testWidgets('are next to the error, and not on it', (tester) async {
+      final app = await pumpPanel(tester, size: const Size(300, 750));
+      app.player.show(const PlayerState(error: 'Failed'));
+      await app.wait();
+      expect(find.text('Try another feed'), findsOneWidget);
+      expect(find.text('Retry').hitTestable(), findsOneWidget);
     });
 
     testWidgets('hide the question where there is no room for it',
@@ -676,6 +763,105 @@ void main() {
     });
   });
 
+  group('pressing the channel that is on', () {
+    Future<_App> pumpButton(WidgetTester tester, {bool isCasting = false}) =>
+        pumpPlayer(
+          tester,
+          Consumer(
+            builder: (context, ref, _) => TextButton(
+              onPressed: () => openChannel(ref, _news),
+              child: const Text('Open'),
+            ),
+          ),
+          size: const Size(410, 750),
+          current: _news,
+          isCasting: isCasting,
+        );
+    final button = find.text('Open');
+
+    testWidgets('does nothing while it loads or plays', (tester) async {
+      final app = await pumpButton(tester);
+      await app.tap(button);
+      expect(app.opened, ['2.ts'], reason: 'nothing was open yet');
+      final player = app.players.created.single;
+      player.calls.clear();
+      for (var i = 0; i < 4; i++) {
+        await app.tap(button);
+      }
+      expect(player.calls, isEmpty);
+      await app.finish();
+    });
+
+    testWidgets('goes on if it is paused', (tester) async {
+      final app = await pumpButton(tester);
+      await app.tap(button);
+      await app.wait(1000);
+      app.player.pause();
+      await app.wait();
+      final player = app.players.created.single;
+      player.calls.clear();
+      await app.tap(button);
+      expect(player.calls, ['play']);
+      await app.finish();
+    });
+
+    testWidgets('opens it again if it has failed', (tester) async {
+      final app = await pumpButton(tester);
+      (app.player.player as FakePlayer).alive.clear();
+      await app.tap(button);
+      await app.wait(6000);
+      final state = app.container.read(playerControllerProvider);
+      expect(state.error, isNotNull);
+      await app.tap(button);
+      expect(app.opened, ['2.ts', '2.ts']);
+      await app.finish();
+    });
+
+    testWidgets('never opens it here while casting', (tester) async {
+      final app = await pumpButton(tester, isCasting: true);
+      await app.tap(button);
+      expect(app.cast.titles, [_news.name]);
+      await app.tap(button);
+      expect(app.cast.titles, [_news.name], reason: 'it is on the TV');
+      app.cast.fail(CastFailure.noConnection);
+      await app.tap(button);
+      expect(app.cast.titles, [_news.name, _news.name]);
+      expect(app.opened, isEmpty);
+    });
+
+    testWidgets('leaves it to open by itself after a cast', (tester) async {
+      final app = await pumpButton(tester, isCasting: true);
+      app.container.read(watchControllerProvider).bringBack();
+      await app.wait(300);
+      await app.tap(button);
+      await app.wait(1000);
+      expect(app.opened, isEmpty,
+          reason: 'the provider needs 2 s to notice that the TV is gone');
+      (app.player.player as FakePlayer).alive.clear();
+      await app.wait(300);
+      expect(app.opened, ['2.ts']);
+
+      // From then on it is a channel like any other.
+      await app.wait(6000);
+      await app.tap(button);
+      expect(app.opened, ['2.ts', '2.ts']);
+      await app.finish();
+    });
+
+    testWidgets('goes to a TV that has connected since', (tester) async {
+      final app = await pumpButton(tester);
+      await app.tap(button);
+      app.player.pause();
+      app.cast.start();
+      final player = app.players.created.single;
+      player.calls.clear();
+      await app.tap(button);
+      await app.wait(4000);
+      expect(player.calls, ['stop']);
+      expect(app.cast.titles, [_news.name]);
+    });
+  });
+
   group('while casting', () {
     testWidgets('only what works on the TV can be pressed', (tester) async {
       await pumpPanel(tester, isCasting: true);
@@ -706,6 +892,26 @@ void main() {
         _broncos.feeds.first.channel.name,
       ]);
       expect(app.opened, isEmpty);
+    });
+
+    testWidgets('a line runs until the TV plays, and the button stays in place',
+        (tester) async {
+      final app = await pumpPanel(tester, isCasting: true);
+      final line = find.byType(LinearProgressIndicator);
+      Offset button() => tester.getTopLeft(find.text('Stop Casting'));
+      expect(line, findsNothing);
+      final place = button();
+
+      app.cast.setPreparing(true);
+      await app.wait();
+      expect(find.text('Loading...'), findsOneWidget);
+      expect(line, findsOneWidget);
+      expect(button(), place);
+
+      app.cast.setPreparing(false);
+      app.cast.fail(CastFailure.notPlaying);
+      await app.wait();
+      expect(line, findsNothing);
     });
 
     testWidgets('a double tap does not go fullscreen', (tester) async {
@@ -748,6 +954,53 @@ void main() {
       expect(find.byTooltip('Mute'), findsOneWidget);
       final player = app.player.player as FakePlayer;
       expect(player.volume, inExclusiveRange(0, 100));
+    });
+
+    testWidgets('silence shows, and ends at the volume from before',
+        (tester) async {
+      final app = await pumpPanel(tester, size: const Size(560, 750));
+      final slider = tester.getRect(find.byType(Slider));
+      final player = app.player.player as FakePlayer;
+      Slider shown() => tester.widget(find.byType(Slider));
+
+      await tester.tapAt(slider.center);
+      await app.wait(100);
+      expect(player.volume, closeTo(50, 1));
+      expect(shown().value, closeTo(0.5, 0.01));
+
+      Future<void> drag() async {
+        final finger = await tester.startGesture(slider.center);
+        for (var i = 0; i < 12; i++) {
+          await finger.moveBy(const Offset(-10, 0));
+        }
+        await finger.up();
+      }
+
+      Future<void> pressKeys() async {
+        tester
+            .widget<FocusableActionDetector>(find.descendant(
+              of: find.byType(Slider),
+              matching: find.byType(FocusableActionDetector),
+            ))
+            .focusNode!
+            .requestFocus();
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 200));
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        }
+      }
+
+      for (final silence in [drag, pressKeys]) {
+        await app.wait(1500);
+        await silence();
+        await app.wait(100);
+        expect(player.volume, 0);
+        expect(find.byIcon(Icons.volume_off), findsOneWidget);
+        await app.tap(find.byTooltip('Unmute'));
+        expect(player.volume, closeTo(50, 1));
+        expect(shown().value, closeTo(0.5, 0.01));
+        expect(find.byIcon(Icons.volume_off), findsNothing);
+      }
     });
 
     for (final (name, theme) in [
@@ -862,7 +1115,7 @@ void main() {
     testWidgets('has a title and every button has a name', (tester) async {
       await pumpPhone(tester);
       expect(find.text('Raiders at Titans'), findsOneWidget);
-      expect(find.text('NFL, started 7:00 PM'), findsOneWidget);
+      expect(find.text('Feed 1 of 4, NFL, started 7:00 PM'), findsOneWidget);
       expect(find.text('Try another feed'), findsOneWidget);
       for (final tooltip in [
         'Close player',
@@ -881,6 +1134,14 @@ void main() {
           reason: tooltip,
         );
       }
+    });
+
+    testWidgets('the title has room for the feed and the time', (tester) async {
+      // The letters of the tests are twice as wide as real ones.
+      await pumpPhone(tester, size: const Size(430, 844));
+      final detail = tester.renderObject<RenderParagraph>(
+          find.text('Feed 1 of 4, NFL, started 7:00 PM'));
+      expect(detail.didExceedMaxLines, isFalse);
     });
 
     testWidgets('a button without a text has a name for screen readers',
@@ -960,6 +1221,8 @@ void main() {
       final app = await pumpPhone(tester);
       await swipe(app, -200);
       expect(app.currentId, _broncos.feeds.first.channel.id);
+      expect(find.text('Broncos at Chiefs'), findsOneWidget,
+          reason: 'only the bar at the top says it');
       await swipe(app, -200);
       expect(app.currentId, _blazers.feeds.first.channel.id);
       await swipe(app, 200);

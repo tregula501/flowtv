@@ -280,14 +280,38 @@ DateTime _pieceAt(DateTime time) {
   return DateTime.fromMillisecondsSinceEpoch(start);
 }
 
+/// How to let go of the pieces that stay while nobody looks at the guide, by
+/// their start: the one that is on now and the one after it. With them, the
+/// guide is complete when it is opened again.
+final _keptPiecesProvider = Provider((ref) => <DateTime, void Function()>{});
+
 final _pieceProvider = FutureProvider.autoDispose
     .family<Map<String, List<EpgProgram>>, DateTime>((ref, start) async {
   final link = ref.keepAlive();
+  final kept = ref.read(_keptPiecesProvider);
+  var now = ref.read(nowProvider);
+  ref.listen(nowProvider, (_, time) => now = time);
   Timer? timer;
+  void stopLeaving() {
+    kept.remove(start);
+    timer?.cancel();
+  }
+
   ref
-    ..onCancel(() => timer = Timer(_keepPiece, link.close))
-    ..onResume(() => timer?.cancel())
-    ..onDispose(() => timer?.cancel());
+    ..onCancel(() {
+      final current = _pieceAt(now);
+      // Those from the last time the guide was open may be over.
+      for (final old in [...kept.keys]) {
+        if (old.isBefore(current)) kept.remove(old)!();
+      }
+      if (start == current || start == current.add(_pieceLength)) {
+        kept[start] = link.close;
+      } else {
+        timer = Timer(_keepPiece, link.close);
+      }
+    })
+    ..onResume(stopLeaving)
+    ..onDispose(stopLeaving);
 
   ref.watch(guideChangesProvider);
   try {
@@ -296,6 +320,8 @@ final _pieceProvider = FutureProvider.autoDispose
         .getProgramsForTimeRange(start, start.add(_pieceLength));
   } catch (e) {
     AppLogger.warning('Could not read the TV guide: $e');
+    // Whoever opens the guide again should not find the same error.
+    link.close();
     rethrow;
   }
 });

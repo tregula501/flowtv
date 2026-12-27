@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:clock/clock.dart';
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -27,6 +30,16 @@ class FullscreenPlayerScreen extends ConsumerStatefulWidget {
 
 class _FullscreenPlayerScreenState extends ConsumerState<FullscreenPlayerScreen>
     with AutoHideControls {
+  DateTime? _lastTap;
+
+  /// Whether the tap that is under way is the second one of a double tap. That
+  /// is known when it begins: it may be held for a moment.
+  bool _isSecondTap = false;
+
+  /// Runs while a second tap may follow the one that has shown the bars. That
+  /// one is for the video, also where a button has just come up.
+  Timer? _secondTap;
+
   @override
   void initState() {
     super.initState();
@@ -38,6 +51,7 @@ class _FullscreenPlayerScreenState extends ConsumerState<FullscreenPlayerScreen>
 
   @override
   void dispose() {
+    _secondTap?.cancel();
     if (Platform.isAndroid || Platform.isIOS) {
       SystemChrome.setEnabledSystemUIMode(
         SystemUiMode.manual,
@@ -47,9 +61,33 @@ class _FullscreenPlayerScreenState extends ConsumerState<FullscreenPlayerScreen>
     super.dispose();
   }
 
-  /// They stay up while the video is paused.
+  /// They stay up while the video is paused, and until there is a picture.
   @override
-  bool get mayHideControls => ref.read(playerControllerProvider).isPlaying;
+  bool get mayHideControls {
+    final player = ref.read(playerControllerProvider);
+    return player.isPlaying && !player.hasNoPicture;
+  }
+
+  void _onTapDown(TapDownDetails details) {
+    final last = _lastTap;
+    _isSecondTap =
+        last != null && clock.now().difference(last) < kDoubleTapTimeout;
+  }
+
+  void _onTap() {
+    _lastTap = clock.now();
+    if (_isSecondTap) {
+      ref.read(playerControllerProvider.notifier).setFullscreen(false);
+      return;
+    }
+    if (controlsVisible && ref.read(playerControllerProvider).hasNoPicture) {
+      return;
+    }
+    toggleControls();
+    if (controlsVisible) {
+      _secondTap = Timer(kDoubleTapTimeout, () => setState(() {}));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -58,6 +96,12 @@ class _FullscreenPlayerScreenState extends ConsumerState<FullscreenPlayerScreen>
       playing,
     ) {
       if (playing) scheduleHide();
+    });
+    ref.listen(playerControllerProvider.select((s) => s.hasNoPicture), (
+      _,
+      hasNoPicture,
+    ) {
+      hasNoPicture ? showControls() : scheduleHide();
     });
     final hasChannel =
         ref.watch(currentChannelProvider.select((channel) => channel != null));
@@ -103,13 +147,11 @@ class _FullscreenPlayerScreenState extends ConsumerState<FullscreenPlayerScreen>
       children: [
         const PlayerVideo(),
 
-        // Behind the controls, not around them: their buttons would have
-        // to wait for a possible double tap, and lose to it.
+        // Not with onDoubleTap, which would hold back every single tap.
         GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: toggleControls,
-          onDoubleTap: () =>
-              ref.read(playerControllerProvider.notifier).toggleFullscreen(),
+          onTapDown: _onTapDown,
+          onTap: _onTap,
         ),
 
         const PlayerStatus(),
@@ -133,18 +175,21 @@ class _FullscreenPlayerScreenState extends ConsumerState<FullscreenPlayerScreen>
   Widget _buildBar({required Alignment alignment, required Widget child}) {
     return Align(
       alignment: alignment,
-      child: AnimatedSlide(
-        offset: controlsVisible ? Offset.zero : Offset(0, alignment.y),
-        duration: context.reduceMotion ? Duration.zero : MotionTokens.base,
-        child: ExcludeFocus(
-          excluding: !controlsVisible,
-          child: keepsControls(
-            child: ColoredBox(
-              color: overVideoShade,
-              child: SafeArea(
-                top: alignment.y < 0,
-                bottom: alignment.y > 0,
-                child: child,
+      child: IgnorePointer(
+        ignoring: !controlsVisible || (_secondTap?.isActive ?? false),
+        child: AnimatedSlide(
+          offset: controlsVisible ? Offset.zero : Offset(0, alignment.y),
+          duration: context.reduceMotion ? Duration.zero : MotionTokens.base,
+          child: ExcludeFocus(
+            excluding: !controlsVisible,
+            child: keepsControls(
+              child: ColoredBox(
+                color: overVideoShade,
+                child: SafeArea(
+                  top: alignment.y < 0,
+                  bottom: alignment.y > 0,
+                  child: child,
+                ),
               ),
             ),
           ),

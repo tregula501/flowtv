@@ -135,7 +135,7 @@ flutter build windows --release
 | `M` | Mute/Unmute |
 | `A` | Change the Aspect Ratio |
 | `P` | Picture-in-Picture |
-| `Ctrl+F` | Search |
+| `Ctrl+F` | Search, then `Enter` for the First Result |
 | Arrow Keys, `Enter` | Move Through the TV Guide, Watch or Read About a Program |
 | `Esc` | Clear the Search, Close the Channel List, Exit Fullscreen |
 | `1-4` | Choose which Channel You Hear (in Multi-View) |

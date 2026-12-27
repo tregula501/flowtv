@@ -7,16 +7,21 @@ import '../../providers/channel_provider.dart';
 import '../../providers/epg_provider.dart';
 import '../../providers/playlist_provider.dart';
 import '../../providers/today_provider.dart';
-import '../../providers/watch_controller.dart';
 import '../today/event_card.dart' show pageClicksProvider;
+import '../today/feed_bar.dart' show openChannel;
 import 'guide_details.dart';
 
-/// Watch [station], unless it is on already.
+/// Watch [station], or stay on the one of its channels that is on.
 void openStation(WidgetRef ref, GuideStation station) {
   if (!ref.read(pageClicksProvider).accepts()) return;
   final currentId = ref.read(currentChannelProvider)?.id;
-  if (station.channels.any((channel) => channel.id == currentId)) return;
-  ref.read(watchControllerProvider).watch(station.channel);
+  openChannel(
+    ref,
+    station.channels.firstWhere(
+      (channel) => channel.id == currentId,
+      orElse: () => station.channel,
+    ),
+  );
 }
 
 /// Watch what is on, or tell more about what comes later.

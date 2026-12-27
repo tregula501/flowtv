@@ -5,10 +5,12 @@ import 'package:flowtv/domain/entities/sport_event.dart';
 import 'package:flowtv/l10n/app_localizations.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/event_list_updater.dart';
+import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/providers/today_provider.dart';
 import 'package:flowtv/presentation/providers/watch_controller.dart';
 import 'package:flowtv/presentation/screens/home/today_view.dart';
 import 'package:flowtv/presentation/widgets/channel_grid.dart';
+import 'package:flowtv/presentation/widgets/common/anchored_list.dart';
 import 'package:flowtv/presentation/widgets/common/app_error_view.dart';
 import 'package:flowtv/presentation/widgets/common/skeleton.dart';
 import 'package:flowtv/presentation/widgets/today/event_card.dart';
@@ -37,6 +39,9 @@ class _FakeWatchController extends Fake implements WatchController {
   final List<int> watched = [];
 
   @override
+  bool get isBringingBack => false;
+
+  @override
   Future<void> watch(Channel channel) async {
     watched.add(channel.id);
     _ref.read(currentChannelProvider.notifier).select(channel);
@@ -54,6 +59,31 @@ class _FakeUpdater extends Fake implements EventListUpdater {
     calls++;
     return works;
   }
+}
+
+/// How many channels the user has.
+class _YourChannels extends Notifier<int> {
+  @override
+  int build() => 5;
+
+  void set(int count) => state = count;
+}
+
+final _yourChannels = NotifierProvider<_YourChannels, int>(_YourChannels.new);
+
+/// Like the home screen, where the player takes a part of the width.
+class _NextToPlayer extends ConsumerWidget {
+  const _NextToPlayer({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => Padding(
+        padding: EdgeInsets.only(
+          right: ref.watch(currentChannelProvider) == null ? 0 : 400,
+        ),
+        child: child,
+      );
 }
 
 Future<ProviderContainer> _pump(
@@ -75,6 +105,7 @@ Future<ProviderContainer> _pump(
     retry: (_, _) => null,
     overrides: [
       watchControllerProvider.overrideWith(_FakeWatchController.new),
+      playerControllerProvider.overrideWith(OnAirPlayer.new),
       ...overrides,
     ],
   );
@@ -370,6 +401,180 @@ void main() {
     });
   });
 
+  group('Where the cards are', () {
+    ScrollPosition position(WidgetTester tester) => tester
+        .state<ScrollableState>(find
+            .descendant(
+              of: find.byType(CustomScrollView),
+              matching: find.byType(Scrollable),
+            )
+            .first)
+        .position;
+
+    Finder card(int i) => find.ancestor(
+        of: find.text('Visitors $i'), matching: find.byType(EventCard));
+
+    for (final textScale in [1.0, 1.5]) {
+      testWidgets('is known without building them, texts x$textScale',
+          (tester) async {
+        for (final (size, events, channels) in [
+          (_pc, _busyDay, 12),
+          (_tablet, _busyDay, 1),
+          (const Size(646, 500), _busyDay.sublist(20), 7),
+          (const Size(368, 700), [_raiders, ..._busyDay.skip(3)], 0),
+          (_pc, [for (var i = 0; i < 55; i += 3) _busyDay[i]], 3),
+        ]) {
+          await _pump(
+            tester,
+            const TodayView(),
+            size: size,
+            textScale: textScale,
+            overrides: todayOverrides(events: events, channels: [
+              for (var i = 0; i < channels; i++)
+                listedChannel(i, 'City News', isFavorite: true),
+            ]),
+          );
+          final layout = tester
+              .widget<AnchoredList>(find.byType(AnchoredList))
+              .layout!(size.width);
+          // More would be too far down at the end of the list. Less is only the
+          // pixel that the font adds to each of up to five lines.
+          final height = position(tester).maxScrollExtent + size.height;
+          expect(height - layout.height, inInclusiveRange(0, 5),
+              reason: '$size');
+        }
+      });
+    }
+
+    testWidgets('does not change for the pressed one when the player opens',
+        (tester) async {
+      final container = await _pump(
+        tester,
+        const _NextToPlayer(child: TodayView()),
+        overrides: [
+          ...todayOverrides(events: _busyDay),
+          yourChannelsProvider.overrideWith((ref) => [
+                for (var i = 0; i < ref.watch(_yourChannels); i++)
+                  listedChannel(i, 'City News $i'),
+              ]),
+        ],
+      );
+      // Under the heading for tomorrow.
+      position(tester).jumpTo(1500);
+      await tester.pump();
+      final top = tester.getTopLeft(card(42)).dy;
+      await tester.tap(card(42));
+      await tester.pump();
+      expect(_watched(container), [1042]);
+      expect(position(tester).pixels, greaterThan(2000));
+      expect(tester.getTopLeft(card(42)).dy, moreOrLessEquals(top));
+
+      // A moment later, the channel is one of the user's.
+      container.read(_yourChannels.notifier).set(7);
+      await tester.pump();
+      expect(tester.getTopLeft(card(42)).dy, moreOrLessEquals(top));
+
+      container.read(currentChannelProvider.notifier).select(null);
+      await tester.pump();
+      expect(tester.getTopLeft(card(42)).dy, moreOrLessEquals(top));
+    });
+
+    testWidgets('nor for one that was opened with the keyboard',
+        (tester) async {
+      final container = await _pump(
+        tester,
+        const _NextToPlayer(child: TodayView()),
+        overrides: todayOverrides(events: _busyDay),
+      );
+      position(tester).jumpTo(1300);
+      await tester.pump();
+      Focus.of(tester.element(find
+              .descendant(of: card(42), matching: find.byType(Material))
+              .first))
+          .requestFocus();
+      await tester.pump();
+      final top = tester.getTopLeft(card(42)).dy;
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(_watched(container), [1042]);
+      expect(tester.getTopLeft(card(42)).dy, moreOrLessEquals(top));
+    });
+
+    testWidgets('nor for one that was playing until the player closed',
+        (tester) async {
+      final container = await _pump(
+        tester,
+        const _NextToPlayer(child: TodayView()),
+        overrides: todayOverrides(events: _busyDay),
+      );
+      final player = container.read(currentChannelProvider.notifier)
+        ..select(_busyDay.first.feeds.first.channel);
+      await tester.pump();
+      position(tester).jumpTo(1500);
+      await tester.pump();
+      // From the list next to the video, so nothing is pressed here.
+      player.select(_busyDay[27].feeds.first.channel);
+      await tester.pump();
+      final top = tester.getTopLeft(card(27)).dy;
+      player.select(null);
+      await tester.pump();
+      expect(position(tester).pixels, isNot(moreOrLessEquals(1500)));
+      expect(tester.getTopLeft(card(27)).dy, moreOrLessEquals(top));
+    });
+
+    testWidgets('does not go by what the league buttons cover',
+        (tester) async {
+      final container = await _pump(
+        tester,
+        const _NextToPlayer(child: TodayView()),
+        overrides: todayOverrides(events: _busyDay),
+      );
+      final edge = tester.getBottomLeft(find.byType(LeagueFilter)).dy;
+      double topOf(int i) => tester.getTopLeft(card(i)).dy;
+      // The second row begins behind the buttons.
+      position(tester).jumpTo(topOf(4) - edge + 20);
+      await tester.pump();
+      expect(topOf(4), edge - 20);
+      final top = topOf(8);
+      container
+          .read(currentChannelProvider.notifier)
+          .select(_busyDay.last.feeds.first.channel);
+      await tester.pump();
+      expect(topOf(4), lessThan(edge - 20), reason: 'fewer columns');
+      expect(topOf(8), moreOrLessEquals(top));
+    });
+
+    testWidgets('starts over with another league', (tester) async {
+      final container = await _pump(
+        tester,
+        const TodayView(),
+        overrides: todayOverrides(events: _busyDay),
+      );
+      await tester.tap(_filter('NCAAF'));
+      await tester.pump();
+      await tester.tap(card(13));
+      await tester.pump();
+      expect(_watched(container), [1013]);
+      final top = tester.getTopLeft(card(13)).dy;
+      await tester.tap(_filter('All'));
+      await tester.pump();
+      expect(tester.getTopLeft(card(13)).dy, greaterThan(top));
+      expect(position(tester).pixels, 0);
+
+      // The pressed game is gone, and then it is there again.
+      await tester.pump(kDoubleTapTimeout);
+      await tester.tap(card(0));
+      await tester.pump();
+      expect(_watched(container), [1013, 1000]);
+      for (final league in ['NCAAF', 'All']) {
+        await tester.tap(_filter(league));
+        await tester.pump();
+      }
+      expect(card(0).hitTestable(), findsOneWidget);
+      expect(position(tester).pixels, 0);
+    });
+  });
+
   group('League filter', () {
     testWidgets('offers the leagues that have events', (tester) async {
       await _pump(
@@ -516,29 +721,22 @@ void main() {
     testWidgets('ignores the second click of a double click', (tester) async {
       final container = await _pump(
         tester,
-        // Like the home screen, where the player takes a part of the width.
-        Consumer(
-          builder: (context, ref, _) => Padding(
-            padding: EdgeInsets.only(
-              right: ref.watch(currentChannelProvider) == null ? 0 : 400,
-            ),
-            child: const TodayView(),
-          ),
-        ),
+        const _NextToPlayer(child: TodayView()),
         overrides: todayOverrides(events: _busyDay, channels: [_espn]),
       );
-      final fifth = tester.getCenter(find.text('Visitors 4'));
-      await tester.tapAt(fifth);
+      final sixth = tester.getCenter(find.text('Visitors 6'));
+      await tester.tapAt(sixth);
       await tester.pump(const Duration(milliseconds: 100));
-      final moved = tester.getRect(find.widgetWithText(EventCard, 'Visitors 4'));
-      expect(moved.contains(fifth), isFalse);
-      await tester.tapAt(fifth);
+      final moved =
+          tester.getRect(find.widgetWithText(EventCard, 'Visitors 6'));
+      expect(moved.contains(sixth), isFalse);
+      await tester.tapAt(sixth);
       await tester.pump(const Duration(milliseconds: 100));
-      expect(_watched(container), [1004]);
+      expect(_watched(container), [1006]);
 
       // Another click opens the game that is there now.
       await tester.pump(kDoubleTapTimeout);
-      await tester.tapAt(fifth);
+      await tester.tapAt(sixth);
       await tester.pump();
       expect(_watched(container), hasLength(2));
     });
@@ -1014,6 +1212,45 @@ void main() {
       await search(tester, 'city');
       expect(find.text('Channels 1'), findsOneWidget);
       expect(find.textContaining('Games'), findsNothing);
+    });
+
+    testWidgets('stays where it was when the player opens', (tester) async {
+      final container = await _pump(
+        tester,
+        const _NextToPlayer(child: SearchResults()),
+        overrides: todayOverrides(events: _busyDay),
+      );
+      container.read(channelSearchQueryProvider.notifier).setQuery('hosts');
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+      final list = tester
+          .state<ScrollableState>(find.byType(Scrollable).first)
+          .position;
+      final layout = tester
+          .widget<AnchoredList>(find.byType(AnchoredList))
+          .layout!(_pc.width);
+      expect(list.maxScrollExtent + _pc.height - layout.height,
+          inInclusiveRange(0, 2));
+
+      // A game, and then a channel below all of them.
+      for (final (offset, type, name, id) in [
+        (600.0, EventCard, 'Visitors 28', 1028),
+        (2700.0, ChannelTile, 'Visitors 27', 1027),
+      ]) {
+        list.jumpTo(offset);
+        await tester.pump();
+        final card =
+            find.ancestor(of: find.text(name), matching: find.byType(type));
+        final top = tester.getTopLeft(card).dy;
+        await tester.tap(card);
+        await tester.pump();
+        expect(_watched(container).last, id);
+        expect(list.pixels, greaterThan(offset + 200));
+        expect(tester.getTopLeft(card).dy, moreOrLessEquals(top));
+        container.read(currentChannelProvider.notifier).select(null);
+        await tester.pump(kDoubleTapTimeout);
+        expect(list.pixels, moreOrLessEquals(offset));
+      }
     });
 
     testWidgets('says if there is nothing', (tester) async {

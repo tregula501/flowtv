@@ -13,7 +13,6 @@ import '../../../l10n/app_localizations.dart';
 import '../../providers/channel_panel_provider.dart';
 import '../../providers/channel_provider.dart';
 import '../../providers/today_provider.dart';
-import '../../providers/watch_controller.dart';
 import '../video_player_controls.dart' show PlayerButtonTheme;
 import 'event_tile.dart';
 import 'feed_bar.dart';
@@ -171,47 +170,51 @@ class _ChannelPanelState extends ConsumerState<ChannelPanel> {
           const SingleActivator(LogicalKeyboardKey.escape): _isOpen.close,
         },
         child: FocusTraversalGroup(
-          child: Material(
-            color: FlowColors.of(context).bar,
-            child: SafeArea(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 10, 4, 6),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: Wrap(
-                            spacing: 8,
-                            children: [
-                              button(_Tab.onNow, l10n.onNow, onNow.length),
-                              button(
-                                _Tab.favorites,
-                                l10n.favorites,
-                                favorites.length,
-                              ),
-                              button(_Tab.recent, l10n.recent),
-                            ],
+          child: Focus(
+            focusNode: ref.watch(channelPanelFocusProvider),
+            includeSemantics: false,
+            child: Material(
+              color: FlowColors.of(context).bar,
+              child: SafeArea(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 10, 4, 6),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Wrap(
+                              spacing: 8,
+                              children: [
+                                button(_Tab.onNow, l10n.onNow, onNow.length),
+                                button(
+                                  _Tab.favorites,
+                                  l10n.favorites,
+                                  favorites.length,
+                                ),
+                                button(_Tab.recent, l10n.recent),
+                              ],
+                            ),
                           ),
-                        ),
-                        PlayerButtonTheme(
-                          child: IconButton(
-                            icon: const Icon(Icons.close),
-                            tooltip: l10n.closeChannelList,
-                            onPressed: _isOpen.close,
+                          PlayerButtonTheme(
+                            child: IconButton(
+                              icon: const Icon(Icons.close),
+                              tooltip: l10n.closeChannelList,
+                              onPressed: _isOpen.close,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  Expanded(
-                    child: entries.isEmpty
-                        ? _Nothing(nothing)
-                        : _list(tab, entries),
-                  ),
-                ],
+                    Expanded(
+                      child: entries.isEmpty
+                          ? _Nothing(nothing)
+                          : _list(tab, entries),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -268,13 +271,12 @@ class _ChannelPanelState extends ConsumerState<ChannelPanel> {
 
   Key _keyOf(_Entry entry) => ValueKey(entry.event?.id ?? entry.channel.id);
 
-  /// Play the channel of [entry], unless it or its event is on already.
+  /// Play the channel of [entry], or stay on the feed of its event that is on.
   void _watch(_Entry entry) {
     final (:event, :channel) = entry;
-    final isOn = event == null
-        ? channel.id == ref.read(currentChannelProvider)?.id
-        : event.id == ref.read(currentEventProvider)?.id;
-    if (!isOn) ref.read(watchControllerProvider).watch(channel);
+    final isOn =
+        event != null && event.id == ref.read(currentEventProvider)?.id;
+    openChannel(ref, isOn ? ref.read(currentChannelProvider)! : channel);
   }
 }
 

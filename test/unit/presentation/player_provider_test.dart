@@ -202,7 +202,6 @@ void main() {
     group('displayName', () {
       test('should return correct display names', () {
         expect(AspectRatioMode.auto.displayName, 'Auto');
-        expect(AspectRatioMode.fit.displayName, 'Fit');
         expect(AspectRatioMode.fill.displayName, 'Fill');
         expect(AspectRatioMode.ratio16x9.displayName, '16:9');
         expect(AspectRatioMode.ratio4x3.displayName, '4:3');
@@ -211,9 +210,8 @@ void main() {
     });
 
     group('aspectRatio', () {
-      test('should return null for auto, fit, fill', () {
+      test('should return null for auto, fill', () {
         expect(AspectRatioMode.auto.aspectRatio, null);
-        expect(AspectRatioMode.fit.aspectRatio, null);
         expect(AspectRatioMode.fill.aspectRatio, null);
       });
 
@@ -231,13 +229,23 @@ void main() {
     });
 
     test('should have all expected values', () {
-      expect(AspectRatioMode.values.length, 6);
+      expect(AspectRatioMode.values.length, 5);
       expect(AspectRatioMode.values.contains(AspectRatioMode.auto), true);
-      expect(AspectRatioMode.values.contains(AspectRatioMode.fit), true);
       expect(AspectRatioMode.values.contains(AspectRatioMode.fill), true);
       expect(AspectRatioMode.values.contains(AspectRatioMode.ratio16x9), true);
       expect(AspectRatioMode.values.contains(AspectRatioMode.ratio4x3), true);
       expect(AspectRatioMode.values.contains(AspectRatioMode.ratio21x9), true);
+    });
+
+    test('every one of them looks different', () {
+      const modes = AspectRatioMode.values;
+      expect(
+        {
+          for (final mode in modes)
+            (mode.aspectRatio, mode == AspectRatioMode.fill),
+        },
+        hasLength(modes.length),
+      );
     });
   });
 

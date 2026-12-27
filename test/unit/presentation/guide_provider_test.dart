@@ -667,8 +667,8 @@ void main() {
           show(i);
         }
         expect(repository.asked, isEmpty);
-        // Far back.
-        show(0);
+        // Far back, but not where the current time is.
+        show(2);
         expect(repository.asked, hasLength(2));
 
         async.elapse(const Duration(minutes: 5));
@@ -683,6 +683,77 @@ void main() {
         expect(async.periodicTimerCount, 0);
       });
     });
+
+    test('what is on now and next stays, until it is over', () {
+      fakeAsync((async) {
+        for (var i = 0; i < 12; i++) {
+          final start = first.add(_piece * i);
+          repository.pieces[start] = () => [program('$i', start, _hour)];
+        }
+        final container = open();
+        _Programs look(int from, int pieces) {
+          final start = first.add(_piece * from);
+          final shown = container.listen(
+              guideProgramsProvider(
+                  (from: start, to: start.add(_piece * pieces))),
+              (_, _) {});
+          final atOnce = shown.read();
+          async.elapse(const Duration(seconds: 1));
+          expect(shown.read().value!['arena'], hasLength(pieces));
+          shown.close();
+          return atOnce;
+        }
+
+        look(0, 3);
+        async.elapse(const Duration(minutes: 5));
+        expect(async.nonPeriodicTimerCount, 0);
+        repository.asked.clear();
+        // Shortly before the end of a piece, most of what can be seen is in the
+        // next one.
+        now.moveTo(first.add(_piece - const Duration(minutes: 5)));
+        expect(titles(look(0, 2).value!['arena']), ['0', '1']);
+        expect(repository.asked, isEmpty);
+        look(0, 3);
+        expect(repository.asked, [first.add(_piece * 2)]);
+
+        // Two days later.
+        now.moveTo(first.add(_piece * 8));
+        look(8, 2);
+        repository.asked.clear();
+        look(8, 2);
+        expect(repository.asked, isEmpty);
+        look(0, 2);
+        expect(repository.asked, [first, first.add(_piece)]);
+        container.dispose();
+        expect(async.nonPeriodicTimerCount, 0);
+      });
+    });
+
+    for (final (guide, seconds) in [('open', 1), ('closed', 3)]) {
+      test('one that failed while the guide was $guide does not stay', () {
+        fakeAsync((async) {
+          final container = open();
+          _Programs look() {
+            final shown = container.listen(
+                guideProgramsProvider((from: first, to: first.add(_piece))),
+                (_, _) {});
+            async.elapse(const Duration(seconds: 2));
+            final programs = shown.read();
+            shown.close();
+            async.elapse(const Duration(seconds: 2));
+            return programs;
+          }
+
+          repository.pieces[first] = () => Future.delayed(
+              Duration(seconds: seconds), () => throw Exception('no'));
+          expect(look().hasError, guide == 'open');
+          repository.pieces[first] = () => [program('News', first, _hour)];
+          expect(titles(look().value?['arena']), ['News']);
+          container.dispose();
+          expect(async.nonPeriodicTimerCount, 0);
+        });
+      });
+    }
 
     test('one that is out of sight is not read again after a download', () {
       fakeAsync((async) {

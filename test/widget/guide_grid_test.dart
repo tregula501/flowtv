@@ -12,6 +12,7 @@ import 'package:flowtv/l10n/app_localizations.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/epg_provider.dart';
 import 'package:flowtv/presentation/providers/guide_provider.dart';
+import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/providers/today_provider.dart';
 import 'package:flowtv/presentation/providers/watch_controller.dart';
 import 'package:flowtv/presentation/widgets/common/app_error_view.dart';
@@ -56,6 +57,9 @@ class _FakeWatchController extends Fake implements WatchController {
 
   final Ref _ref;
   final List<int> watched = [];
+
+  @override
+  bool get isBringingBack => false;
 
   @override
   Future<void> watch(Channel channel) async {
@@ -186,6 +190,7 @@ Future<ProviderContainer> _pump(
     retry: (_, _) => null,
     overrides: [
       watchControllerProvider.overrideWith(_FakeWatchController.new),
+      playerControllerProvider.overrideWith(OnAirPlayer.new),
       nowProvider.overrideWith(() => _Clock(now ?? _now)),
       channelsProvider
           .overrideWith((ref) => Stream.value(channelsOf(stations ?? _stations))),
@@ -700,6 +705,55 @@ void main() {
       await tester.pump();
       expect(fillOf(_movies), FlowColors.dark.selected);
       expect(fillOf(_espn), Colors.transparent);
+    });
+
+    testGuide('and so is its program that is on now', (tester) async {
+      final container = await _pump(tester);
+      List<String> marked() => [
+            for (final element in find.byType(GridBlock).evaluate())
+              if (element.widget case final GridBlock block
+                  when block.border.color == FlowColors.dark.accent &&
+                      block.border.width == 2)
+                element
+                    .findAncestorWidgetOfExactType<GridProgram>()!
+                    .entry
+                    .title,
+          ];
+      expect(marked(), isEmpty);
+      container.read(currentChannelProvider.notifier).select(_espn.channel);
+      await tester.pump();
+      expect(marked(), ['Game Night']);
+      _clockOf(container).set(_at(21, 1));
+      await tester.pump();
+      expect(marked(), ['SportsCenter']);
+
+      // Where the keyboard is matters more.
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      expect(marked(), isEmpty);
+    });
+
+    testGuide('a short tap can be seen, and works at once', (tester) async {
+      final container = await _pump(tester);
+      Iterable<String> pressed() => tester
+          .widgetList<GridProgram>(find.byType(GridProgram))
+          .where((program) => program.isPressed)
+          .map((program) => program.entry.title);
+
+      final finger =
+          await tester.startGesture(tester.getCenter(find.text('City Report')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(pressed(), isEmpty, reason: 'it may be a swipe');
+      await finger.up();
+      expect(_watched(container), [_news.channel.id]);
+      await tester.pump();
+      expect(pressed(), ['City Report']);
+      await tester.pump(const Duration(milliseconds: 90));
+      expect(pressed(), ['City Report']);
+      await tester.pump(const Duration(milliseconds: 10));
+      expect(pressed(), isEmpty);
     });
   });
 
@@ -1553,24 +1607,46 @@ void main() {
     testGuide('are placeholders until the guide has been read', (tester) async {
       final repository = FakeEpgRepository(_programs)..gate = Completer();
       final container = await _pump(tester, repository: repository);
+      final semantics = tester.ensureSemantics();
+      await tester.pump();
       expect(find.byType(GridBlock), findsNothing);
-      final rows = _countOf<GridRow>();
-      expect(find.byType(ShimmerBox, skipOffstage: false),
-          findsNWidgets(3 * rows));
-      final box = tester.getRect(find.byType(ShimmerBox).first);
-      expect(box.left, 188);
-      expect(box.height, 64);
+      expect(find.byType(ShimmerBox), findsNothing);
+      // An hour each, all the way to the right.
+      final boxes = find.descendant(
+          of: _row(_espn), matching: find.byType(DecoratedBox));
+      Iterable<Rect> places() => [
+            for (final box in boxes.evaluate())
+              if (tester.getRect(find.byWidget(box.widget))
+                  case final place when place.width > 200)
+                place,
+          ];
+      final before = places();
+      expect(before.first.left, lessThanOrEqualTo(188));
+      expect(before.last.right, greaterThanOrEqualTo(1000));
+      expect(before.first.width, 258);
+      expect(before.first.height, 62);
       expect(find.text('ESPN'), findsOneWidget);
+      // They go sideways with the header.
+      final label = tester.getTopLeft(find.text('9:00 PM')).dx;
+      _timePosition(tester).jumpTo(_timePosition(tester).pixels + 30);
+      await tester.pump();
+      expect(tester.getTopLeft(find.text('9:00 PM')).dx, label - 30);
+      expect(places().first.left, before.first.left - 30);
       // There is nothing to open, and nothing breaks.
-      _timePosition(tester).jumpTo(_timePosition(tester).pixels + 300);
-      await tester.tapAt(box.center);
+      expect(
+        find.semantics.byPredicate((node) =>
+            node.label.isNotEmpty && node.flagsCollection.isButton),
+        // The toolbar as well.
+        findsExactly(_countOf<GridStation>() + 1),
+      );
+      await tester.tapAt(tester.getCenter(_row(_news)));
       await _settle(tester);
       expect(_watched(container), isEmpty);
+      semantics.dispose();
 
       repository.gate!.complete();
       await tester.pump();
       await tester.pump();
-      expect(find.byType(ShimmerBox), findsNothing);
       expect(find.byType(GridBlock), findsWidgets);
     });
 

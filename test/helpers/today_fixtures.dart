@@ -1,6 +1,7 @@
 import 'package:flowtv/data/datasources/local/drift/app_database.dart';
 import 'package:flowtv/domain/entities/sport_event.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
+import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/providers/today_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
@@ -19,6 +20,20 @@ class _FixedNow extends NowNotifier {
 
   @override
   void update() {}
+}
+
+/// Plays whatever is selected, without a native player.
+class OnAirPlayer extends PlayerControllerNotifier {
+  @override
+  PlayerState build() => const PlayerState(isPlaying: true);
+
+  @override
+  Channel? get currentChannel => ref.read(currentChannelProvider);
+
+  @override
+  bool get isPlaybackWanted => state.isPlaying;
+
+  void show(PlayerState state) => this.state = state;
 }
 
 Channel listedChannel(
@@ -111,6 +126,15 @@ List<Override> todayOverrides({
               for (final feed in event.feeds)
                 if (!channels.any((c) => c.id == feed.channel.id)) feed.channel,
           ])),
+      eventSourceProvider
+          .overrideWith((ref) => switch (ref.watch(channelsProvider).value) {
+                final channels? => (
+                    playlistId: 1,
+                    channels: ListedChannels(channels),
+                    day: DateTime.utc(2026, 12, 26),
+                  ),
+                _ => null,
+              }),
       sportEventsProvider.overrideWithValue(AsyncData(events)),
       programsOnNowProvider.overrideWithValue({
         for (final program in programs) program.channelId: program,

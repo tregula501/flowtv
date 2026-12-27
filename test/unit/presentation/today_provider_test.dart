@@ -10,6 +10,8 @@ import 'package:flowtv/presentation/providers/channel_panel_provider.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/playlist_provider.dart';
 import 'package:flowtv/presentation/providers/today_provider.dart';
+import 'package:flowtv/presentation/widgets/category_sidebar.dart'
+    show channelCategoriesProvider;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -287,6 +289,59 @@ void main() {
       await waitUntil(() => container.read(programsOnNowProvider).length == 6);
     });
 
+    test('categories keep their places until there is another list or day',
+        () async {
+      await addPlaylist('A', channels: ['TV 1', lakers, bruins]);
+      await db.customStatement(
+          'UPDATE channels SET "group" = substr(name, 1, instr(name, \' \') - 1)');
+
+      final container = open();
+      final orders = <String>[];
+      var last = '';
+      Map<String, int> counts() => {
+            for (final category in container.read(channelCategoriesProvider))
+              category.name: category.eventsToday,
+          };
+      container.listen(channelCategoriesProvider, fireImmediately: true,
+          (_, categories) {
+        final order = [for (final category in categories) category.name].join(' ');
+        if (order != last) orders.add(last = order);
+      });
+      await waitUntil(() => counts()['NBA'] == 1);
+      expect(last, 'NBA NHL TV');
+
+      // The game in the NBA is over.
+      orders.clear();
+      now
+        ..now = _eastern(26, 23, 45)
+        ..update();
+      await waitUntil(() => counts()['NBA'] == 0);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      // A download: the channels can take longer to read than its time.
+      searches.count = 0;
+      await db.update(db.playlists).write(
+          PlaylistsCompanion(lastRefresh: Value(_eastern(26, 23, 40))));
+      await waitUntil(() => searches.count > 0);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(orders, isEmpty);
+
+      await db.into(db.channels).insert(ChannelsCompanion.insert(
+          playlistId: 1,
+          name: 'NFL 01: Ravens @ Browns (12.26 11:55PM ET)',
+          streamUrl: 'http://example.com/1.ts',
+          group: const Value('NFL'),
+          sortOrder: const Value(9)));
+      await waitUntil(() => counts()['NFL'] == 1);
+      expect(orders, ['NBA NHL TV NFL', 'NFL NHL TV NBA']);
+
+      orders.clear();
+      now
+        ..now = _eastern(27, 5)
+        ..update();
+      await waitUntil(() => orders.isNotEmpty);
+      expect(orders, ['TV NBA NHL NFL']);
+    });
+
     test('the selected category gives way to Today when it is gone', () async {
       await addPlaylist('A', channels: ['News 1', 'News 2'], category: 'News');
       final b = await addPlaylist('B',
@@ -415,17 +470,32 @@ void main() {
       expect(const Content<List<int>?>(null), isNot(const Content<List<int>?>([])));
     });
 
-    test('the time stops with the app', () {
+    test('the time goes with the clock, and stops with the app', () {
+      final start = DateTime(2026, 12, 26, 19, 59, 7, 300);
+      var slept = Duration.zero;
       fakeAsync((async) {
-        final container = ProviderContainer();
-        final times = <DateTime>[];
-        container.listen(nowProvider, (_, now) => times.add(now));
-        async.elapse(const Duration(minutes: 1));
-        expect(times, hasLength(2));
-        expect(times.last, clock.now());
-        container.dispose();
-        expect(async.periodicTimerCount, 0);
-        expect(async.nonPeriodicTimerCount, 0);
+        // Time passes in there, but no timer runs while the device sleeps.
+        withClock(Clock(() => async.getClock(start).now().add(slept)), () {
+          final container = ProviderContainer();
+          final times = <String>[];
+          container.listen(
+              nowProvider, (_, now) => times.add('$now'.substring(11, 19)));
+          async.elapse(const Duration(seconds: 53));
+          expect(times, ['19:59:30', '20:00:00']);
+          async.elapse(const Duration(minutes: 2));
+          expect(times, hasLength(6));
+          expect(times.last, '20:02:00');
+
+          slept = const Duration(minutes: 40, seconds: 11);
+          container.read(nowProvider.notifier).update();
+          expect(times.last, '20:42:11');
+          async.elapse(const Duration(seconds: 19));
+          expect(times.last, '20:42:30');
+
+          container.dispose();
+          expect(async.periodicTimerCount, 0);
+          expect(async.nonPeriodicTimerCount, 0);
+        });
       });
     });
 

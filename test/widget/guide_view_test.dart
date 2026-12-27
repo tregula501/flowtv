@@ -11,6 +11,7 @@ import 'package:flowtv/l10n/app_localizations.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/epg_provider.dart';
 import 'package:flowtv/presentation/providers/guide_provider.dart';
+import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/providers/playlist_provider.dart';
 import 'package:flowtv/presentation/providers/today_provider.dart';
 import 'package:flowtv/presentation/providers/watch_controller.dart';
@@ -46,6 +47,9 @@ class _FakeWatchController extends Fake implements WatchController {
 
   final Ref _ref;
   final List<int> watched = [];
+
+  @override
+  bool get isBringingBack => false;
 
   @override
   Future<void> watch(Channel channel) async {
@@ -137,6 +141,7 @@ Future<ProviderContainer> _pump(
       finishedChannelIdsProvider.overrideWithValue(const {}),
       activePlaylistProvider.overrideWithValue(playlist ?? _playlist()),
       watchControllerProvider.overrideWith(_FakeWatchController.new),
+      playerControllerProvider.overrideWith(OnAirPlayer.new),
       epgManagerProvider.overrideWith(_FakeEpgManager.new),
       if (channels == null)
         ...guideOverrides(
@@ -266,7 +271,7 @@ bool _isEnabled(WidgetTester tester, String tooltip) =>
         .onPressed !=
     null;
 
-final _details = find.text('Watch ESPN');
+final _details = find.text('Watch ESPN now');
 
 void main() {
   group('states', () {
@@ -1151,6 +1156,145 @@ void main() {
     });
   });
 
+  group('table and list', () {
+    // An upright tablet, without the player and with it.
+    const table = Size(576, 1200);
+    const list = Size(368, 1200);
+
+    final stations = [
+      for (var i = 0; i < 60; i++) testStation(100 + i, 'TV $i'),
+    ];
+
+    /// Every fifth station has nothing now, and comes last in the list.
+    FakeEpgRepository repository() => FakeEpgRepository([
+          for (var i = 0; i < 60; i++)
+            testProgram('station${100 + i}', 'Program $i',
+                start: _at(i % 5 == 0 ? 23 : 19), end: _at(24)),
+        ]);
+
+    Finder row(int i) => find.byKey(ValueKey('station${100 + i}'));
+    double topOf(WidgetTester tester, int i) => tester.getTopLeft(row(i)).dy;
+
+    /// Of the stations. The table has another one for the time.
+    ScrollPosition position(WidgetTester tester) => tester
+        .stateList<ScrollableState>(find.descendant(
+          of: find.byWidgetPredicate((w) => w is GuideGrid || w is GuideList),
+          matching: find.byType(Scrollable),
+        ))
+        .map((state) => state.position)
+        .firstWhere((position) => position.axis == Axis.vertical);
+
+    /// What opening or closing the player does.
+    Future<void> show(
+      WidgetTester tester,
+      ProviderContainer container,
+      Size size, {
+      required int? playing,
+    }) async {
+      tester.view.physicalSize = size;
+      container
+          .read(currentChannelProvider.notifier)
+          .select(playing == null ? null : stations[playing].channel);
+      await tester.pump();
+      expect(
+          find.byType(size == table ? GuideGrid : GuideList), findsOneWidget);
+    }
+
+    testGuide('keep the station that is playing, or the first one in sight',
+        (tester) async {
+      final container = await _pump(
+        tester,
+        const GuideView(),
+        size: table,
+        stations: AsyncData(stations),
+        repository: repository(),
+      );
+      position(tester).jumpTo(1300);
+      await tester.pump();
+      final top = topOf(tester, 31);
+      await show(tester, container, list, playing: 31);
+      expect(topOf(tester, 31), moreOrLessEquals(top));
+      await show(tester, container, table, playing: null);
+      expect(topOf(tester, 31), moreOrLessEquals(top));
+      expect(position(tester).pixels, moreOrLessEquals(1300));
+
+      // One that is out of sight, and then one that nobody has seen.
+      position(tester).jumpTo(1360);
+      await tester.pump();
+      final first = topOf(tester, 22);
+      await show(tester, container, list, playing: 3);
+      expect(topOf(tester, 22), moreOrLessEquals(first));
+      position(tester).jumpTo(position(tester).pixels + 400);
+      await tester.pump();
+      final edge = tester.getTopLeft(find.byType(GuideList)).dy;
+      final next = [
+        for (var i = 0; i < 60; i++)
+          if (row(i).evaluate().isNotEmpty && topOf(tester, i) >= edge) i,
+      ].first;
+      final nextTop = topOf(tester, next);
+      await show(tester, container, table, playing: null);
+      expect(topOf(tester, next), moreOrLessEquals(nextTop));
+    });
+
+    testGuide('also when the order is known only later', (tester) async {
+      for (final scrolls in [false, true]) {
+        final programs = repository()..gate = Completer<void>();
+        final container = await _pump(
+          tester,
+          const GuideView(),
+          size: table,
+          stations: AsyncData(stations),
+          repository: programs,
+        );
+        position(tester).jumpTo(1300);
+        await tester.pump();
+        final top = topOf(tester, 31);
+        await show(tester, container, list, playing: 31);
+        expect(topOf(tester, 31), moreOrLessEquals(top));
+        if (scrolls) {
+          position(tester).jumpTo(1500);
+          await tester.pump();
+        }
+        final before = position(tester).pixels;
+
+        programs.gate!.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(find.textContaining('Program '), findsWidgets);
+        if (scrolls) {
+          expect(position(tester).pixels, before);
+        } else {
+          expect(position(tester).pixels, lessThan(before - 400));
+          expect(topOf(tester, 31), moreOrLessEquals(top));
+        }
+      }
+    });
+
+    testGuide('do not follow a station to the end of the list', (tester) async {
+      final container = await _pump(
+        tester,
+        const GuideView(),
+        size: table,
+        stations: AsyncData(stations),
+        repository: FakeEpgRepository([
+          ...repository().programs,
+          for (var i = 0; i < 60; i++)
+            if (i != 31)
+              testProgram('station${100 + i}', 'Sunday $i',
+                  start: _at(43), end: _at(46)),
+        ]),
+      );
+      position(tester).jumpTo(1300);
+      await tester.pump();
+      await show(tester, container, list, playing: 31);
+      final before = position(tester).pixels;
+      await _goTo(tester, 'Sun 8:00 PM');
+      await tester.pump();
+      expect(find.textContaining('Sunday '), findsWidgets);
+      expect(position(tester).pixels, before);
+    });
+  });
+
   group('opening', () {
     testGuide('plays what is on, once', (tester) async {
       final container = await _pump(tester, const GuideView(compact: true));
@@ -1194,6 +1338,7 @@ void main() {
       );
       GuideEntry entry(EpgProgram program) => GuideEntry(program: program);
       final later = entry(_programs[1]);
+      final details = find.text('SportsCenter');
 
       // The player that opens has moved a later program under the mouse.
       openEntry(context, ref, _espn, entry(_bowlGame));
@@ -1201,11 +1346,11 @@ void main() {
       openEntry(context, ref, _espn, later);
       await tester.pump(const Duration(seconds: 1));
       expect(_watched(container), [_espn.channel.id]);
-      expect(_details, findsNothing);
+      expect(details, findsNothing);
 
       openEntry(context, ref, _espn, later);
       await tester.pump(const Duration(seconds: 1));
-      expect(_details, findsOneWidget);
+      expect(details, findsOneWidget);
       expect(_watched(container), [_espn.channel.id]);
     });
 
@@ -1341,15 +1486,33 @@ void main() {
       expect(find.byType(Dialog), findsNothing);
     });
 
-    testGuide('do not start again what is on', (tester) async {
-      for (final button in ['Tennis Channel (B)', 'Watch Tennis Channel']) {
-        final container = await open(tester, _tennis, _programs[2],
-            playing: _tennis.channels[1]);
-        await tester.tap(find.text(button));
-        await _settle(tester);
-        expect(find.byType(Dialog), findsNothing, reason: button);
-        expect(_watched(container), isEmpty, reason: button);
-      }
+    testGuide('do not start again what is on, unless it has failed',
+        (tester) async {
+      final container = await open(tester, _tennis, _programs[2],
+          playing: _tennis.channels[1]);
+      final button = find.ancestor(
+        of: find.text('Playing'),
+        matching: find.bySubtype<FilledButton>(),
+      );
+      expect(tester.widget<FilledButton>(button).onPressed, isNull);
+      expect(find.textContaining('Watch Tennis'), findsNothing);
+
+      (container.read(playerControllerProvider.notifier) as OnAirPlayer)
+          .show(const PlayerState(isPlaying: true, error: 'Failed'));
+      await tester.pump();
+      await tester.tap(find.text('Watch Tennis Channel now'));
+      await _settle(tester);
+      expect(find.byType(Dialog), findsNothing);
+      expect(_watched(container), [_tennis.channels[1].id]);
+    });
+
+    testGuide('close when the channel that is on is picked', (tester) async {
+      final container = await open(tester, _tennis, _programs[2],
+          playing: _tennis.channels[1]);
+      await tester.tap(find.text('Tennis Channel (B)'));
+      await _settle(tester);
+      expect(find.byType(Dialog), findsNothing);
+      expect(_watched(container), isEmpty);
     });
 
     testGuide('say the day and what the guide calls a game',

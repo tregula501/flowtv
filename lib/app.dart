@@ -271,7 +271,8 @@ class _TouchHomeState extends ConsumerState<TouchHome> {
 
   /// The search and the players are no routes, so back has to undo them here, one
   /// step at a time. Next to the player of a tablet the search comes first:
-  /// closing it interrupts nothing. Returns whether there was anything to undo.
+  /// closing it interrupts nothing. The last step is the one to Today. Returns
+  /// whether there was anything to undo.
   bool _goBack() {
     final player = ref.read(playerControllerProvider.notifier);
     if (ref.read(channelPanelOpenProvider)) {
@@ -283,7 +284,9 @@ class _TouchHomeState extends ConsumerState<TouchHome> {
       return true;
     }
     if (_home.currentState?.closeSearch() ?? false) return true;
-    if (ref.read(currentChannelProvider) == null) return false;
+    if (ref.read(currentChannelProvider) == null) {
+      return _home.currentState?.goToToday() ?? false;
+    }
     player.stop();
     ref.read(currentChannelProvider.notifier).select(null);
     return true;

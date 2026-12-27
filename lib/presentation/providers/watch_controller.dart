@@ -34,6 +34,12 @@ class WatchController {
   /// The channel the TV was told to play.
   int? _castChannelId;
 
+  /// The request that waits for the provider after a cast.
+  int? _bringingBack;
+
+  /// Whether the current channel is about to open on this device by itself.
+  bool get isBringingBack => _bringingBack == _request;
+
   PlayerControllerNotifier get _player =>
       _ref.read(playerControllerProvider.notifier);
   CastControllerNotifier get _cast => _ref.read(castControllerProvider.notifier);
@@ -83,8 +89,11 @@ class WatchController {
     _cast.setPreparing(true);
 
     if (_player.currentChannel != null) await _player.stop();
-    // Also if the user has closed the player just before.
-    if (_player.releasedAt case final releasedAt?) {
+    final multiView = _ref.read(multiViewControllerProvider.notifier);
+    await multiView.giveUp(channel);
+    // Also if the user has closed the player or a tile just before.
+    for (final releasedAt
+        in [_player.releasedAt, multiView.releasedAt].nonNulls) {
       final wait = _releaseBeforeCast - clock.now().difference(releasedAt);
       if (wait > Duration.zero) await Future.delayed(wait);
     }
@@ -99,6 +108,7 @@ class WatchController {
       await _playHere(channel, request);
       return false;
     }
+    _player.setLoading(false);
     return _cast.castMedia(
       url: channel.streamUrl,
       title: channel.name,
@@ -109,15 +119,22 @@ class WatchController {
 
   /// Stop casting and carry on with the current channel on this device.
   Future<void> bringBack() async {
-    final request = ++_request;
-    _cast.setPreparing(false);
+    final request = _bringingBack = ++_request;
+    // The TV takes a moment to let go. Until then its state is shown here.
+    _cast.setPreparing(_castState.isCasting);
     _castChannelId = null;
+    if (_player.currentChannel == null) _player.setLoading(true);
     await _cast.disconnect();
+    if (request == _request) _cast.setPreparing(false);
     await Future.delayed(_releaseAfterCast);
 
     // The user may have closed the player or picked something else by now.
+    if (request != _request) return;
+    _bringingBack = null;
     final channel = _ref.read(currentChannelProvider);
-    if (request != _request || channel == null) return;
+    if (channel == null) return;
+    // Or pressed play, and it is open already.
+    if (_player.currentChannel?.id == channel.id) return;
     await _playHere(channel, request);
   }
 

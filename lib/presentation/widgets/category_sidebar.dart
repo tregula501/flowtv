@@ -12,6 +12,7 @@ import '../providers/playlist_provider.dart';
 import '../providers/today_provider.dart';
 import '../screens/multiview/multiview_screen.dart';
 import '../screens/settings/settings_screen.dart';
+import 'common/anchored_list.dart' show pageTopProvider;
 import 'common/flow_logo.dart';
 import 'today/event_labels.dart';
 import 'today/event_tile.dart';
@@ -30,9 +31,8 @@ class ChannelCategory {
   final League? league;
 }
 
-/// The categories in the order to show them: first those with events today, by
-/// league, then the others as the playlist has them.
-final channelCategoriesProvider = Provider<List<ChannelCategory>>((ref) {
+/// The categories as the playlist has them.
+final _listedCategoriesProvider = Provider<List<ChannelCategory>>((ref) {
   final channels = ref.watch(channelsProvider).value ?? const <Channel>[];
   final eventsByChannel = ref.watch(eventsByChannelProvider);
   final idle = ref.watch(idleChannelIdsProvider);
@@ -45,7 +45,7 @@ final channelCategoriesProvider = Provider<List<ChannelCategory>>((ref) {
   // Keeps the order in which the categories first appear.
   final byGroup =
       channels.groupListsBy((channel) => channel.group ?? 'Uncategorized');
-  final categories = [
+  return [
     for (final MapEntry(key: name, value: channels) in byGroup.entries)
       ChannelCategory(
         name,
@@ -57,7 +57,17 @@ final channelCategoriesProvider = Provider<List<ChannelCategory>>((ref) {
         league: _leagueOf(channels, eventsByChannel, idle),
       ),
   ];
+});
 
+/// The names of the categories: first those with events today, by league, then
+/// the others as the playlist has them.
+///
+/// Decided once for each download and each day. A category that moves when one of
+/// its events ends would do so under somebody's finger.
+final _categoryOrderProvider = Provider<List<String>>((ref) {
+  if (ref.watch(eventSourceProvider) == null) return const [];
+
+  final categories = ref.read(_listedCategoriesProvider);
   final withEvents = [
     for (final category in categories)
       if (category.eventsToday > 0) category,
@@ -69,10 +79,21 @@ final channelCategoriesProvider = Provider<List<ChannelCategory>>((ref) {
     return byLeague != 0 ? byLeague : b.eventsToday.compareTo(a.eventsToday);
   });
   return [
-    ...withEvents,
+    for (final category in withEvents) category.name,
     for (final category in categories)
-      if (category.eventsToday == 0) category,
+      if (category.eventsToday == 0) category.name,
   ];
+});
+
+/// The categories in the order to show them. New ones come last.
+final channelCategoriesProvider = Provider<List<ChannelCategory>>((ref) {
+  final places = {
+    for (final (place, name) in ref.watch(_categoryOrderProvider).indexed)
+      name: place,
+  };
+  return ref
+      .watch(_listedCategoriesProvider)
+      .sortedBy<num>((category) => places[category.name] ?? places.length);
 });
 
 /// The league that most of the event channels among [channels] belong to. Null
@@ -129,24 +150,39 @@ class CategorySidebar extends ConsumerWidget {
     final isSearching = ref.watch(isSearchingProvider);
     final selected = ref.watch(selectedGroupProvider);
 
-    Widget list(String? group, String label, {IconData? icon, int? count}) =>
+    Widget list(String? group, String label, {IconData? icon, int? count}) {
+      final isOpen = group == selected && !isSearching;
+      return _SidebarRow(
+        label: label,
+        icon: icon,
+        count: count,
+        isNarrow: isNarrow,
+        isSelected: isOpen,
+        onTap: () {
+          // The guide has a button of its own that takes it back.
+          ref
+              .read(pageTopProvider.notifier)
+              .press(isOpen: isOpen && group != guideFilterKey);
+          ref.read(selectedGroupProvider.notifier).select(group);
+          onSelected?.call();
+        },
+      );
+    }
+
+    Widget screen(
+      String label,
+      IconData icon,
+      Widget page, {
+      bool closesWithEsc = false,
+    }) =>
         _SidebarRow(
           label: label,
           icon: icon,
-          count: count,
           isNarrow: isNarrow,
-          isSelected: group == selected && !isSearching,
-          onTap: () {
-            ref.read(selectedGroupProvider.notifier).select(group);
-            onSelected?.call();
-          },
-        );
-
-    Widget screen(String label, IconData icon, Widget page) => _SidebarRow(
-          label: label,
-          icon: icon,
-          isNarrow: isNarrow,
-          onTap: () => Navigator.push(context, fadeThroughRoute<void>(page)),
+          onTap: () => Navigator.push(
+            context,
+            fadeThroughRoute<void>(page, barrierDismissible: closesWithEsc),
+          ),
         );
 
     final top = [
@@ -196,7 +232,12 @@ class CategorySidebar extends ConsumerWidget {
             ),
             const Divider(height: 1),
             screen(l10n.multiView, Icons.window_outlined, const MultiViewScreen()),
-            screen(l10n.settings, Icons.settings_outlined, const SettingsScreen()),
+            screen(
+              l10n.settings,
+              Icons.settings_outlined,
+              const SettingsScreen(),
+              closesWithEsc: true,
+            ),
           ],
         ),
       ),

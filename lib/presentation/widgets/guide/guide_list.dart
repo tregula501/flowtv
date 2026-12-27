@@ -11,12 +11,15 @@ import '../../providers/channel_provider.dart';
 import '../../providers/guide_provider.dart';
 import '../../providers/today_provider.dart';
 import '../channel_grid.dart' show iconButtonStyle;
+import '../common/anchored_list.dart';
 import '../common/app_error_view.dart';
+import '../common/list_place.dart';
 import '../common/skeleton.dart';
 import '../today/event_card.dart' show cardLineHeight;
 import '../today/event_labels.dart';
 import '../today/event_tile.dart' show Pressable;
 import '../today/your_channels.dart' show ChannelLogo;
+import 'grid_mover.dart';
 import 'guide_actions.dart';
 import 'guide_details.dart';
 
@@ -40,6 +43,9 @@ class _GuideListState extends ConsumerState<GuideList> {
   /// with the clock, or a station would leave its place under the finger of the
   /// user when its last program ends.
   late DateTime _orderedAt;
+
+  /// As of the last build.
+  ListPlace? _place;
 
   @override
   void initState() {
@@ -83,27 +89,36 @@ class _GuideListState extends ConsumerState<GuideList> {
                 .any((entry) => entry.isOnAt(orderedAt)));
     final stations = [...?byProgram[true], ...?byProgram[false]];
 
-    return ListView.builder(
-      // Each filter of each playlist has a position of its own.
-      key: PageStorageKey(
-          'guide list ${stations.firstOrNull?.channel.playlistId} $filter'),
-      itemExtent: _rowHeight(context),
-      itemCount: stations.length,
-      itemBuilder: (context, index) {
-        final station = stations[index];
-        return _StationRow(
-          key: ValueKey(station.guideId),
-          station: station,
-          entries: entries == null
-              ? null
-              : entries[station.guideId] ?? const <GuideEntry>[],
-          time: time,
-        );
-      },
+    final playlistId = stations.firstOrNull?.channel.playlistId;
+    final rowHeight = _rowHeight(context);
+    return AnchoredList(
+      id: 'guide list $playlistId $filter',
+      place: _place = ref.read(gridPlaceProvider).rowsOf(playlistId, filter),
+      layout: (_) => guideRows(stations, rowHeight: rowHeight),
+      playing: () => rowsWith(ref.read(currentChannelProvider), stations),
+      child: ListView.builder(
+        primary: true,
+        itemExtent: rowHeight,
+        itemCount: stations.length,
+        itemBuilder: (context, index) {
+          final station = stations[index];
+          return _StationRow(
+            key: ValueKey(station.guideId),
+            station: station,
+            entries: entries == null
+                ? null
+                : entries[station.guideId] ?? const <GuideEntry>[],
+            time: time,
+          );
+        },
+      ),
     );
   }
 
-  void _orderNow() => _orderedAt = ref.read(nowProvider);
+  void _orderNow() {
+    _orderedAt = ref.read(nowProvider);
+    _place?.forget();
+  }
 
   /// The same for all rows, whatever they show: three small lines and a title.
   double _rowHeight(BuildContext context) {

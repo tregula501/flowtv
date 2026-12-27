@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/datasources/local/drift/app_database.dart' show Channel;
+import '../../domain/services/cast_types.dart' show CastDeviceInfo;
 import '../../l10n/app_localizations.dart';
 import '../providers/cast_provider.dart';
 import '../providers/watch_controller.dart';
@@ -10,7 +11,7 @@ import '../providers/watch_controller.dart';
 ///
 /// Used by both the mobile player and the desktop player so that casting
 /// works regardless of which layout is active (phone vs tablet/foldable).
-class CastDeviceSheet extends ConsumerWidget {
+class CastDeviceSheet extends ConsumerStatefulWidget {
   final Channel channel;
   final VoidCallback onClose;
 
@@ -21,7 +22,48 @@ class CastDeviceSheet extends ConsumerWidget {
   });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<CastDeviceSheet> createState() => _CastDeviceSheetState();
+}
+
+class _CastDeviceSheetState extends ConsumerState<CastDeviceSheet> {
+  /// The TV that is being connected, which can take half a minute.
+  String? _connectingId;
+
+  /// The TV that could not be reached.
+  String? _failedId;
+
+  Future<void> _connect(CastDeviceInfo device) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final failed = AppLocalizations.of(context)!.failedToConnect(device.name);
+    setState(() {
+      _connectingId = device.id;
+      _failedId = null;
+    });
+
+    final connected = await ref.read(watchControllerProvider).connect(
+      device,
+      // From here the player shows how it is doing.
+      onConnected: () {
+        if (mounted) widget.onClose();
+      },
+    );
+    if (connected) return;
+    if (mounted) {
+      setState(() {
+        _connectingId = null;
+        _failedId = device.id;
+      });
+    } else {
+      messenger.showSnackBar(
+        SnackBar(content: Text(failed), backgroundColor: Colors.red),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final channel = widget.channel;
+    final onClose = widget.onClose;
     final l10n = AppLocalizations.of(context)!;
     final castState = ref.watch(castControllerProvider);
     final watchController = ref.read(watchControllerProvider);
@@ -47,7 +89,7 @@ class CastDeviceSheet extends ConsumerWidget {
                   ),
                 ),
               ),
-              if (castState.isDiscovering)
+              if (castState.isDiscovering && castState.devices.isEmpty)
                 const SizedBox(
                   width: 20,
                   height: 20,
@@ -140,27 +182,50 @@ class CastDeviceSheet extends ConsumerWidget {
                 itemCount: castState.devices.length,
                 itemBuilder: (context, index) {
                   final device = castState.devices[index];
-                  final isConnected =
+                  // It is the device of the session already while connecting.
+                  final isConnected = castState.isConnected &&
                       castState.connectedDevice?.id == device.id;
+                  final isConnecting = device.id == _connectingId;
+                  final hasFailed = device.id == _failedId;
+                  final canPress = _connectingId == null && !isConnected;
+                  final detail = isConnecting
+                      ? l10n.castConnecting
+                      : hasFailed
+                          ? l10n.castConnectFailed
+                          : device.modelName;
+                  final color = canPress || isConnecting || isConnected
+                      ? Colors.white
+                      : Colors.white38;
 
                   return ListTile(
-                    leading: Icon(
-                      isConnected ? Icons.cast_connected : Icons.cast,
-                      color: isConnected ? Colors.blue : Colors.white,
-                    ),
+                    leading: isConnecting
+                        ? const SizedBox(
+                            width: 24,
+                            height: 24,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : Icon(
+                            isConnected ? Icons.cast_connected : Icons.cast,
+                            color: isConnected ? Colors.blue : color,
+                          ),
                     title: Text(
                       device.name,
                       style: TextStyle(
-                        color: Colors.white,
+                        color: color,
                         fontWeight:
                             isConnected ? FontWeight.bold : FontWeight.normal,
                       ),
                     ),
-                    subtitle: device.modelName != null
+                    subtitle: detail != null
                         ? Text(
-                            device.modelName!,
+                            detail,
                             style: TextStyle(
-                              color: Colors.white.withValues(alpha: 0.6),
+                              color: hasFailed
+                                  ? Colors.orange
+                                  : color.withValues(alpha: color.a * 0.6),
                               fontSize: 12,
                             ),
                           )
@@ -168,35 +233,7 @@ class CastDeviceSheet extends ConsumerWidget {
                     trailing: isConnected
                         ? const Icon(Icons.check, color: Colors.blue)
                         : null,
-                    onTap: isConnected
-                        ? null
-                        : () async {
-                            final messenger = ScaffoldMessenger.of(context);
-                            messenger.showSnackBar(
-                              SnackBar(
-                                content: Text(l10n.connectingTo(device.name)),
-                                duration: const Duration(seconds: 2),
-                              ),
-                            );
-
-                            final connected = await watchController.connect(
-                              device,
-                              // From here the player shows how it is doing.
-                              onConnected: () {
-                                if (context.mounted) onClose();
-                              },
-                            );
-                            messenger.hideCurrentSnackBar();
-                            if (!connected) {
-                              messenger.showSnackBar(
-                                SnackBar(
-                                  content:
-                                      Text(l10n.failedToConnect(device.name)),
-                                  backgroundColor: Colors.red,
-                                ),
-                              );
-                            }
-                          },
+                    onTap: canPress ? () => _connect(device) : null,
                   );
                 },
               ),

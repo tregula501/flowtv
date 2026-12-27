@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -44,15 +42,6 @@ class MobilePlayerScreen extends ConsumerStatefulWidget {
 /// tapping the video toggles them.
 class _MobilePlayerScreenState extends ConsumerState<MobilePlayerScreen>
     with AutoHideControls {
-  /// Name to show in the switch overlay (null = hidden)
-  String? _switchOverlayText;
-
-  /// Controls the fade-in / fade-out of the channel switch overlay
-  double _switchOverlayOpacity = 0.0;
-
-  /// Timer that auto-dismisses the overlay after 2 seconds
-  Timer? _switchOverlayTimer;
-
   /// Live vertical drag offset for swipe-to-switch feedback: the video
   /// follows the finger (damped) and springs back on release.
   double _dragDy = 0;
@@ -73,7 +62,6 @@ class _MobilePlayerScreenState extends ConsumerState<MobilePlayerScreen>
 
   @override
   void dispose() {
-    _switchOverlayTimer?.cancel();
     // Restore normal system bars for the rest of the app.
     SystemChrome.setEnabledSystemUIMode(
       SystemUiMode.manual,
@@ -109,24 +97,11 @@ class _MobilePlayerScreenState extends ConsumerState<MobilePlayerScreen>
     if (index != -1 && events.length > 1) {
       final next = events[(index + direction) % events.length];
       openEvent(ref, next);
-      _showSwitchOverlay(next.title);
       return;
     }
 
     final channel = _channelAfterCurrent(direction);
-    if (channel == null) return;
-    ref.read(watchControllerProvider).watch(channel);
-    final event = eventOn(
-      channel,
-      ref.read(eventsByChannelProvider),
-      ref.read(nowProvider),
-    );
-    final title = channelTitle(channel, event);
-    _showSwitchOverlay(
-      channel.channelNumber != null
-          ? '${channel.channelNumber}  $title'
-          : title,
-    );
+    if (channel != null) ref.read(watchControllerProvider).watch(channel);
   }
 
   /// The next channel in [direction] that is not waiting for an event: in the
@@ -146,23 +121,6 @@ class _MobilePlayerScreenState extends ConsumerState<MobilePlayerScreen>
       }
     }
     return null;
-  }
-
-  /// Display a brief overlay with what is on now, auto-hiding after 2 seconds
-  /// with a fade-out animation.
-  void _showSwitchOverlay(String title) {
-    _switchOverlayTimer?.cancel();
-
-    setState(() {
-      _switchOverlayText = title;
-      _switchOverlayOpacity = 1.0;
-    });
-
-    _switchOverlayTimer = Timer(const Duration(seconds: 2), () {
-      if (mounted) {
-        setState(() => _switchOverlayOpacity = 0.0);
-      }
-    });
   }
 
   // ------------------------------------------------------------------
@@ -265,44 +223,6 @@ class _MobilePlayerScreenState extends ConsumerState<MobilePlayerScreen>
             ),
           ),
         ),
-
-        // Channel switch overlay: semi-transparent bar at the top
-        if (_switchOverlayText != null)
-          Positioned(
-            top: mediaPadding.top + _barHeight + 8,
-            left: mediaPadding.left,
-            right: mediaPadding.right,
-            child: IgnorePointer(
-              child: AnimatedOpacity(
-                opacity: _switchOverlayOpacity,
-                duration: context.reduceMotion
-                    ? Duration.zero
-                    : MotionTokens.slow,
-                child: Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 32),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 10,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.75),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    _switchOverlayText!,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
-            ),
-          ),
 
         // Cast overlay: replaces the (stopped) local video while a cast
         // session is active. Opaque, so it also blocks the tap/swipe
@@ -453,7 +373,7 @@ class _BottomBar extends ConsumerWidget {
     final local = [
       if (!isCasting) ...const [
         PlayPauseButton(),
-        RefreshButton(isSilent: true),
+        RefreshButton(),
         MuteButton(),
       ],
     ];

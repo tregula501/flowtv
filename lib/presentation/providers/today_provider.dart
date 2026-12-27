@@ -16,18 +16,36 @@ import 'channel_provider.dart';
 import 'epg_provider.dart';
 import 'playlist_provider.dart';
 
-/// The time the Today screen goes by. Moves on twice a minute.
+/// The time the Today screen goes by. Moves on at every full and half minute of
+/// the clock.
 class NowNotifier extends Notifier<DateTime> {
+  Timer? _timer;
+
   @override
   DateTime build() {
-    final timer = Timer.periodic(const Duration(seconds: 30), (_) => update());
-    ref.onDispose(timer.cancel);
-    return clock.now();
+    ref.onDispose(() => _timer?.cancel());
+    return _tick();
   }
 
   /// Also called when the app returns to the front: timers stand still while
   /// a device sleeps.
-  void update() => state = clock.now();
+  void update() => state = _tick();
+
+  DateTime _tick() {
+    final now = clock.now();
+    final passed = Duration(
+      seconds: now.second % 30,
+      milliseconds: now.millisecond,
+    );
+    _timer?.cancel();
+    // A bit after the half minute. A moment before it, a game that starts then
+    // would have to wait for the next one.
+    _timer = Timer(
+      const Duration(seconds: 30, milliseconds: 20) - passed,
+      update,
+    );
+    return now;
+  }
 }
 
 final nowProvider = NotifierProvider<NowNotifier, DateTime>(NowNotifier.new);
@@ -195,9 +213,17 @@ class ListedChannels {
   int get hashCode => channels.length;
 }
 
+/// What events were found in. The channels change with a download, the day at
+/// 4 AM.
+typedef EventSource = ({int? playlistId, ListedChannels channels, DateTime day});
+
 /// The events that were found in the channels of a playlist, and the channels
 /// whose event is over.
-typedef _Built = ({int? playlistId, List<SportEvent> events, Set<int> finished});
+typedef _Built = ({
+  EventSource source,
+  List<SportEvent> events,
+  Set<int> finished,
+});
 
 /// Off the main thread: it takes a second for a long list on a tablet.
 ///
@@ -215,9 +241,14 @@ final _builtEventsProvider = FutureProvider<_Built?>((ref) async {
       }));
   final guide = ref.watch(_broadcastsProvider.select((guide) => guide.value));
   if (isStarting || listed == null || guide == null) return null;
+  final source = (
+    playlistId: playlist.id,
+    channels: listed,
+    day: listDayAt(guide.hour),
+  );
   if (listed.channels.isEmpty) {
     return (
-      playlistId: playlist.id,
+      source: source,
       events: const <SportEvent>[],
       finished: const <int>{},
     );
@@ -235,7 +266,7 @@ final _builtEventsProvider = FutureProvider<_Built?>((ref) async {
     now: guide.hour,
     listedAt: playlist.listedAt,
   ));
-  return (playlistId: playlist.id, events: events, finished: finished);
+  return (source: source, events: events, finished: finished);
 }, name: 'builtEvents');
 
 typedef _Input = ({
@@ -257,6 +288,15 @@ Future<({List<SportEvent> events, Set<int> finished})> _build(_Input input) =>
           finished: finishedChannels(input.channels, input.now),
         ));
 
+/// Null as long as nobody has looked for events in this playlist. Changes when
+/// the events of a new list are there, and not before.
+final eventSourceProvider = Provider<EventSource?>((ref) {
+  final source =
+      ref.watch(_builtEventsProvider.select((built) => built.value?.source));
+  final playlistId = ref.watch(activePlaylistProvider.select((p) => p?.id));
+  return source?.playlistId == playlistId ? source : null;
+});
+
 /// The channels whose name still mentions an event that is over, by id. Looked
 /// up once an hour.
 final finishedChannelIdsProvider = Provider<Set<int>>((ref) =>
@@ -268,7 +308,7 @@ final finishedChannelIdsProvider = Provider<Set<int>>((ref) =>
 final _currentEventsProvider = Provider<Content<List<SportEvent>?>>((ref) {
   final built = ref.watch(_builtEventsProvider.select((built) => built.value));
   final playlistId = ref.watch(activePlaylistProvider.select((p) => p?.id));
-  if (built == null || built.playlistId != playlistId) {
+  if (built == null || built.source.playlistId != playlistId) {
     return const Content(null);
   }
   final used = {

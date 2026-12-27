@@ -19,6 +19,7 @@ import '../../widgets/add_playlist_dialog.dart';
 import '../../widgets/cast_device_sheet.dart';
 import '../../widgets/category_sidebar.dart' show channelCategoriesProvider;
 import '../../widgets/channel_grid.dart';
+import '../../widgets/common/anchored_list.dart';
 import '../../widgets/common/app_error_view.dart';
 import '../../widgets/common/entrance.dart';
 import '../../widgets/common/flow_logo.dart';
@@ -69,6 +70,14 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen>
     if (!_isSearching || ref.read(currentChannelProvider) != null) return false;
     clearSearch();
     setState(() => _isSearching = false);
+    return true;
+  }
+
+  @override
+  bool goToToday() {
+    // Not the selected group: that is the category of the Channels tab.
+    if (_tab == _Tab.today) return false;
+    setState(() => _tab = _Tab.today);
     return true;
   }
 
@@ -153,8 +162,11 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen>
         selectedFontSize: 12,
         selectedLabelStyle: const TextStyle(fontWeight: FontWeight.w600),
         onTap: (index) {
+          final tab = _Tab.values[index];
+          ref.read(pageTopProvider.notifier).press(
+              isOpen: tab == _tab && !_isSearching && tab != _Tab.guide);
           closeSearch();
-          setState(() => _tab = _Tab.values[index]);
+          setState(() => _tab = tab);
         },
         items: [
           item(Icons.calendar_today_outlined, l10n.today),
@@ -400,9 +412,6 @@ class _MobileChannelList extends ConsumerWidget {
 
   const _MobileChannelList({required this.showFavoritesOnly});
 
-  /// About one screen, see [ChannelGrid].
-  static const _animatedRows = 12;
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (showFavoritesOnly) {
@@ -413,7 +422,7 @@ class _MobileChannelList extends ConsumerWidget {
           ref.watch(favoriteChannelsProvider),
           ref.watch(idleChannelIdsProvider),
         ),
-        storageKey: 'phone favorites',
+        id: 'phone favorites',
       );
     }
 
@@ -436,7 +445,7 @@ class _MobileChannelList extends ConsumerWidget {
             context,
             ref,
             channels,
-            storageKey: 'phone channels $group',
+            id: 'phone channels $group',
           ),
         ),
       ],
@@ -447,7 +456,7 @@ class _MobileChannelList extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     List<Channel> channels, {
-    required String storageKey,
+    required String id,
   }) {
     if (channels.isEmpty) {
       return NoChannels(
@@ -456,15 +465,14 @@ class _MobileChannelList extends ConsumerWidget {
       );
     }
     final onAir = ref.watch(onAirProvider);
-    return ListView.builder(
-      key: PageStorageKey(storageKey),
-      itemCount: channels.length,
-      itemBuilder: (context, index) {
-        final tile = _MobileChannelTile(channel: channels[index], onAir: onAir);
-        return index < _animatedRows
-            ? tile.animatedEntrance(context, index: index)
-            : tile;
-      },
+    return AnchoredList(
+      id: id,
+      child: ListView.builder(
+        primary: true,
+        itemCount: channels.length,
+        itemBuilder: (context, index) =>
+            _MobileChannelTile(channel: channels[index], onAir: onAir),
+      ),
     );
   }
 }

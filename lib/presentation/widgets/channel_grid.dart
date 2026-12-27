@@ -11,14 +11,15 @@ import '../../domain/entities/sport_event.dart';
 import '../../l10n/app_localizations.dart';
 import '../providers/channel_provider.dart';
 import '../providers/today_provider.dart';
-import '../providers/watch_controller.dart';
 import 'channel_letter_avatar.dart';
+import 'common/anchored_list.dart';
 import 'common/app_error_view.dart';
-import 'common/entrance.dart';
+import 'common/list_place.dart';
 import 'common/skeleton.dart';
 import 'today/event_card.dart' show pageClicksProvider;
 import 'today/event_labels.dart';
 import 'today/event_tile.dart';
+import 'today/feed_bar.dart' show openChannel;
 import 'today/your_channels.dart' show programDetail;
 
 /// [channels] with the [idle] ones, see [idleChannelIdsProvider], behind all
@@ -85,13 +86,14 @@ String? eventSlotLabel(Channel channel, SportEvent? event) {
   return feed == null || feed.isNetwork ? null : feed.label;
 }
 
+/// What [channel] is called in the layout of a list with the [idle] ones at the
+/// end. One that goes there gets another name: the page should not follow it.
+int channelItem(Channel channel, Set<int> idle) =>
+    idle.contains(channel.id) ? -channel.id : channel.id;
+
 /// The channels of the selected list as tiles.
 class ChannelGrid extends ConsumerWidget {
   const ChannelGrid({super.key});
-
-  /// About one screen. Tiles further down would still be invisible when the user
-  /// scrolls to them.
-  static const _animatedTiles = 20;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -114,27 +116,45 @@ class ChannelGrid extends ConsumerWidget {
       if (ref.read(pageClicksProvider).accepts()) action();
     }
 
-    return GridView.builder(
-      // Each list has a position of its own.
-      key: PageStorageKey('channels $group'),
-      padding: const EdgeInsets.all(16),
-      gridDelegate: channelGridDelegate(context),
+    final delegate = channelGridDelegate(context);
+    final items = [
+      for (final channel in channels) channelItem(channel, onAir.idle),
+    ];
+    final grid = GridView.builder(
+      primary: true,
+      padding: const EdgeInsets.all(ListSection.margin),
+      gridDelegate: delegate,
       itemCount: channels.length,
       itemBuilder: (context, index) {
         final channel = channels[index];
-        final tile = ChannelTile(
+        return ChannelTile(
           channel: channel,
           isPlaying: channel.id == currentId,
           onAir: onAir,
-          onTap: () => press(
-              () => ref.read(watchControllerProvider).watch(channel)),
+          onTap: () => press(() => openChannel(ref, channel)),
           onFavoriteToggle: () => press(() =>
               ref.read(channelManagerProvider).toggleFavorite(channel.id)),
         );
-        return index < _animatedTiles
-            ? tile.animatedEntrance(context, index: index)
-            : tile;
       },
+    );
+    return AnchoredList(
+      id: 'channels $group',
+      layout: (width) => ListLayout(
+        [
+          ListSection.grid(
+            'channels',
+            items,
+            above: ListSection.margin,
+            delegate: delegate,
+            width: width,
+          ),
+        ],
+        below: ListSection.margin,
+      ),
+      playing: () => {
+        if (currentId != null) ('channels', currentId),
+      },
+      child: grid,
     );
   }
 }

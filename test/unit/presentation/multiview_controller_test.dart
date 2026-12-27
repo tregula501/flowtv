@@ -8,6 +8,7 @@ import '../../helpers/fake_player.dart';
 
 /// Drives the real multi-view controller against fake native players.
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late FakePlayers players;
   late ProviderContainer container;
   late MultiViewControllerNotifier controller;

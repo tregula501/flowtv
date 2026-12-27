@@ -432,19 +432,19 @@ class MuteButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
-    final isMuted =
-        ref.watch(playerControllerProvider.select((s) => s.isMuted));
+    final isSilent =
+        ref.watch(playerControllerProvider.select((s) => s.isSilent));
     final isLoud =
         ref.watch(playerControllerProvider.select((s) => s.volume > 0.5));
     return IconButton(
       icon: Icon(
-        isMuted
+        isSilent
             ? Icons.volume_off
             : isLoud
                 ? Icons.volume_up
                 : Icons.volume_down,
       ),
-      tooltip: isMuted ? l10n.unmute : l10n.mute,
+      tooltip: isSilent ? l10n.unmute : l10n.mute,
       onPressed: () => ref.read(playerControllerProvider.notifier).toggleMute(),
     );
   }
@@ -474,6 +474,8 @@ class _VolumeSlider extends ConsumerWidget {
             }
             controller.setVolume(value);
           },
+          onChangeEnd: (_) =>
+              ref.read(playerControllerProvider.notifier).keepVolume(),
         ),
       ),
     );
@@ -481,10 +483,7 @@ class _VolumeSlider extends ConsumerWidget {
 }
 
 class RefreshButton extends ConsumerWidget {
-  const RefreshButton({super.key, this.isSilent = false});
-
-  /// Without a message, which on a phone would cover the buttons.
-  final bool isSilent;
+  const RefreshButton({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -504,18 +503,9 @@ class RefreshButton extends ConsumerWidget {
       ),
       tooltip: l10n.refreshStream,
       // Stays enabled while buffering: a frozen stream is what it is for.
-      onPressed: () async {
-        final controller = ref.read(playerControllerProvider.notifier);
-        await controller.refreshChannel(currentChannel);
-        if (!isSilent && context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(l10n.refreshingChannel(currentChannel.name)),
-              duration: const Duration(seconds: 1),
-            ),
-          );
-        }
-      },
+      onPressed: () => ref
+          .read(playerControllerProvider.notifier)
+          .refreshChannel(currentChannel),
     );
   }
 }
@@ -738,7 +728,8 @@ mixin AutoHideControls<T extends StatefulWidget> on State<T> {
   static const _hideDelay = Duration(seconds: 3);
 
   /// Keys that move between buttons or press them. The first one only shows the
-  /// controls: hidden buttons must not be pressed by accident.
+  /// controls: hidden buttons must not be pressed by accident. M mutes at once,
+  /// and the controls say so.
   static final _keys = {
     LogicalKeyboardKey.tab,
     LogicalKeyboardKey.arrowUp,
@@ -749,6 +740,7 @@ mixin AutoHideControls<T extends StatefulWidget> on State<T> {
     LogicalKeyboardKey.numpadEnter,
     LogicalKeyboardKey.select,
     LogicalKeyboardKey.space,
+    LogicalKeyboardKey.keyM,
   };
 
   bool controlsVisible = true;

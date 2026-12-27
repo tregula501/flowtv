@@ -1,3 +1,6 @@
+import 'dart:math';
+
+import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flowtv/presentation/providers/cast_provider.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
@@ -7,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' show Media;
 
 import '../../helpers/fake_player.dart';
+import '../../helpers/test_database.dart';
 
 /// Notes how many streams had been opened when it was asked to let go of the TV.
 class _FakeCast extends CastControllerNotifier {
@@ -201,6 +205,164 @@ void main() {
       async.elapse(const Duration(seconds: 10));
       expect(player.current, b.streamUrl);
     });
+  });
+
+  test('refresh answers at once, also on a server that hangs', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      expect(state().isBuffering, isFalse);
+      player.hangsOnStop = true;
+      controller.refreshChannel(a);
+      expect(state().isBuffering, isTrue);
+      expect(state().isActive, isTrue);
+      async.elapse(const Duration(milliseconds: 2900));
+      expect(player.opened, ['1']);
+      async.elapse(const Duration(milliseconds: 200));
+      expect(player.opened, ['1', '1']);
+    });
+  });
+
+  test('knows whether there was a picture', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(milliseconds: 400));
+      expect(state().hasNoPicture, isTrue);
+      async.elapse(const Duration(seconds: 1));
+      expect(state().hasNoPicture, isFalse);
+
+      player.freeze();
+      expect(state().isBuffering, isTrue);
+      expect(state().hasNoPicture, isFalse, reason: 'only a stall');
+
+      player.alive.clear();
+      player.drop();
+      async.elapse(const Duration(milliseconds: 100));
+      expect(state().hasNoPicture, isTrue);
+      expect(state().hadPicture, isTrue);
+      async.elapse(const Duration(minutes: 2));
+      expect(state().error, isNotNull);
+      expect(state().hadPicture, isTrue);
+
+      controller.playChannel(b);
+      expect(state().hadPicture, isFalse);
+      async.elapse(const Duration(seconds: 6));
+      expect(state().error, isNotNull);
+      expect(state().hadPicture, isFalse);
+    });
+  });
+
+  test('what is left of the stream before is not a picture', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      player.alive.clear();
+      // The server does not close it, so it goes on for a while.
+      player.hangsOnStop = true;
+      controller.playChannel(b);
+      async.elapse(const Duration(seconds: 2));
+      expect(player.opened, ['1']);
+      async.elapse(const Duration(seconds: 2));
+      expect(player.opened, ['1', '2']);
+      expect(state().hadPicture, isFalse);
+      expect(state().isBuffering, isTrue);
+      async.elapse(const Duration(seconds: 6));
+      expect(state().error, isNotNull);
+      expect(state().hadPicture, isFalse);
+    });
+  });
+
+  test('the volume is shown before the player answers', () {
+    run((async, controller, player, state) {
+      controller.setVolume(0.4);
+      expect(state().volume, 0.4);
+      async.flushMicrotasks();
+      expect(player.volume, 40);
+    });
+  });
+
+  test('sound comes back as loud as it was', () {
+    for (final volume in [1.0, 0.4]) {
+      run((async, controller, player, state) {
+        controller.setVolume(volume);
+        controller.keepVolume();
+        controller.toggleMute();
+        expect(player.volume, 0);
+        expect(state().isMuted, isTrue);
+        expect(state().volume, volume);
+        controller.toggleMute();
+        expect(player.volume, volume * 100);
+
+        void expectBack() {
+          expect(state().isSilent, isTrue);
+          controller.toggleMute();
+          expect(player.volume, volume * 100);
+          expect(state().volume, volume);
+          expect(state().isSilent, isFalse);
+        }
+
+        // Dragged to the end, over everything in between.
+        async.elapse(const Duration(seconds: 2));
+        controller.setVolume(0.1);
+        controller.setVolume(0);
+        controller.keepVolume();
+        expectBack();
+
+        // With the arrow keys, which let go of the slider after every step.
+        async.elapse(const Duration(seconds: 2));
+        for (var steps = (volume / 0.05).round(); steps > 0; steps--) {
+          controller.setVolume(max(0, state().volume - 0.05));
+          controller.keepVolume();
+          async.elapse(const Duration(milliseconds: 300));
+        }
+        expectBack();
+      });
+    }
+  });
+
+  test('the volume is there again at the next start, but not silence',
+      () async {
+    final db = useTestDatabase();
+    var now = DateTime(2026);
+    Future<double> stored() async =>
+        (await db.select(db.appSettingsTable).getSingle()).volume;
+    (PlayerControllerNotifier, FakePlayer, PlayerState Function()) start() {
+      final players = FakePlayers();
+      final container = ProviderContainer(overrides: players.overrides);
+      addTearDown(container.dispose);
+      final controller = container.read(playerControllerProvider.notifier);
+      return (
+        controller,
+        players.created.single,
+        () => container.read(playerControllerProvider)
+      );
+    }
+
+    final (controller, _, _) = start();
+    await pumpEventQueue();
+    Future<void> letGoAt(double volume) {
+      now = now.add(const Duration(seconds: 2));
+      return withClock(Clock.fixed(now), () async {
+        await controller.setVolume(volume);
+        await controller.keepVolume();
+      });
+    }
+
+    await letGoAt(0.4);
+    expect(await stored(), 0.4);
+    controller.toggleMute();
+    await controller.keepVolume();
+    controller.toggleMute();
+    // Close to the end there is nothing to hear either.
+    for (final silence in [0.0, 0.004, 0.03]) {
+      await letGoAt(silence);
+      expect(await stored(), 0.4);
+    }
+
+    final (_, player, state) = start();
+    await pumpEventQueue();
+    expect(state().volume, 0.4);
+    expect(player.volume, 40);
   });
 
   test('closing the player right after pressing refresh stays closed', () {
