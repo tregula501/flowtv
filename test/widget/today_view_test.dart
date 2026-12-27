@@ -533,6 +533,18 @@ void main() {
       await tester.pump();
       expect(tester.getTopLeft(card(13)).dy, greaterThan(top));
       expect(position(tester).pixels, 0);
+
+      // The pressed game is gone, and then it is there again.
+      await tester.pump(kDoubleTapTimeout);
+      await tester.tap(card(0));
+      await tester.pump();
+      expect(_watched(container), [1013, 1000]);
+      for (final league in ['NCAAF', 'All']) {
+        await tester.tap(_filter(league));
+        await tester.pump();
+      }
+      expect(card(0).hitTestable(), findsOneWidget);
+      expect(position(tester).pixels, 0);
     });
   });
 

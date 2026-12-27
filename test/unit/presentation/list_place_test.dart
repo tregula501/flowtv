@@ -176,4 +176,20 @@ void main() {
       ..follow(order([...ids.reversed]), viewport: viewport);
     expect(heightOf(place, order([...ids.reversed]), ('a', 11)), 0);
   });
+
+  test('a pressed item that was gone for a while is like any other', () {
+    ListLayout page(List<int> ids, {required int columns}) => ListLayout([
+          ListSection('a', ids,
+              columns: columns, columnWidth: 200, rowHeight: 100),
+        ]);
+    final others = [for (var i = 1; i < 100; i++) i];
+    final place = ListPlace()
+      ..follow(page([0, ...others], columns: 5), viewport: viewport)
+      ..press(const Offset(20, 50))
+      ..follow(page(others, columns: 5), viewport: viewport)
+      // It comes back at the end.
+      ..follow(page([...others, 0], columns: 5), viewport: viewport)
+      ..follow(page([...others, 0], columns: 3), viewport: viewport);
+    expect(place.offset, 0);
+  });
 }

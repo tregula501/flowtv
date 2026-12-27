@@ -179,6 +179,7 @@ class ListPlace {
   ListLayout? _layout;
   double _viewport = 0;
 
+  /// Always one of [_layout].
   ListItem? _pressed;
 
   /// What is playing, or was until the player was closed.
@@ -231,6 +232,10 @@ class ListPlace {
   void follow(ListLayout layout, {required double viewport}) {
     final before = _layout;
     if (before != null && !layout._isLike(before)) {
+      // When it comes back, the user is no longer looking at it.
+      if (_pressed case final item? when layout.placeOf(item) == null) {
+        _pressed = null;
+      }
       if (_anchor == null || layout.placeOf(_anchor!.item) == null) {
         // If only the order is another one, there is nothing to make up for.
         final item =
@@ -261,7 +266,7 @@ class ListPlace {
           place.top + place.height < _offset + _viewport + 1;
     }
 
-    if (_pressed case final item? when isThere(item)) return item;
+    if (_pressed != null) return _pressed;
     final playing =
         _playing.firstWhereOrNull((item) => isInSight(item) && isThere(item));
     if (playing != null) return playing;
