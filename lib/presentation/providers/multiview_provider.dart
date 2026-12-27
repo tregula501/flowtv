@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -153,12 +155,19 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
     for (final sub in _slotSubscriptions.remove(slotIndex) ?? const []) {
       sub.cancel();
     }
+    final player = _players.remove(slotIndex);
+    if (player == null) return;
+    _releasedAt = clock.now();
     try {
-      await _players.remove(slotIndex)?.dispose();
+      await player.dispose();
     } catch (e) {
       AppLogger.warning('MultiView slot $slotIndex: Dispose failed: $e');
     }
   }
+
+  /// When a tile last gave up its connection to the provider.
+  DateTime? get releasedAt => _releasedAt;
+  DateTime? _releasedAt;
 
   /// Players that are still being torn down.
   Future<void> _disposing = Future.value();
@@ -169,6 +178,7 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
     // Detach everything first: a slot may get a new player while the old ones
     // are still being torn down.
     final players = _players.values.toList();
+    if (players.isNotEmpty) _releasedAt = clock.now();
     _players.clear();
     for (final sub in _slotSubscriptions.values.expand((subs) => subs)) {
       sub.cancel();
@@ -328,7 +338,22 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
         ref.read(currentChannelProvider)?.id != interrupted.channel.id) {
       return;
     }
-    await setChannelInSlot(0, interrupted.channel);
+    // No louder than it was: nobody has asked for the sound.
+    final mainPlayer = ref.read(playerControllerProvider);
+    await setChannelInSlot(
+      0,
+      interrupted.channel,
+      volume: mainPlayer.isMuted ? 0 : mainPlayer.volume * 100,
+    );
+  }
+
+  /// Close the tiles that show [channel], because it goes to the TV.
+  Future<void> giveUp(Channel channel) async {
+    for (var i = 0; i < state.slots.length; i++) {
+      if (state.slots[i].channel?.id == channel.id) await clearSlot(i);
+    }
+    // Leaving multi-view may be closing them already.
+    await _disposing;
   }
 
   /// Have [channel] take over the main player again once multi-view is closed.
@@ -394,8 +419,25 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
     AppLogger.info('Multi-view disabled, all players disposed');
   }
 
-  /// Add a channel to a specific slot (lazy-initializes the player if needed)
-  Future<void> setChannelInSlot(int slotIndex, Channel channel) async {
+  static bool get _isInBackground =>
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused;
+
+  static Future<void> _untilShown() async {
+    final shown = Completer<void>();
+    final listener = AppLifecycleListener(onStateChange: (_) {
+      if (!_isInBackground && !shown.isCompleted) shown.complete();
+    });
+    await shown.future;
+    listener.dispose();
+  }
+
+  /// Add a channel to a specific slot (lazy-initializes the player if needed).
+  /// [volume] is for the slot that may be heard.
+  Future<void> setChannelInSlot(
+    int slotIndex,
+    Channel channel, {
+    double volume = 100,
+  }) async {
     if (slotIndex < 0 || slotIndex >= state.slots.length) return;
 
     final slot = state.slots[slotIndex];
@@ -431,16 +473,19 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
       }
 
       // Players start at full volume. Only the active slot may be heard.
-      await player.setVolume(slotIndex == state.activeAudioSlot ? 100 : 0);
+      await player.setVolume(slotIndex == state.activeAudioSlot ? volume : 0);
 
       final opened = player;
       bool isGone() =>
           _players[slotIndex] != opened ||
           state.slots[slotIndex].channel?.id != channel.id;
-      await ref.read(connectionGateProvider).wait(
-            channel.streamUrl,
-            isCancelled: isGone,
-          );
+      final gate = ref.read(connectionGateProvider);
+      await gate.wait(channel.streamUrl, isCancelled: isGone);
+      // In the background a video stops by itself, but only one that plays.
+      while (_isInBackground && !isGone()) {
+        await _untilShown();
+        await gate.wait(channel.streamUrl, isCancelled: isGone);
+      }
       if (isGone()) return;
 
       await player.open(Media(channel.streamUrl));

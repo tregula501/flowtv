@@ -326,6 +326,53 @@ void main() {
   });
 
   group('multi-view', () {
+    for (final isOpen in [true, false]) {
+      test(
+          'a TV that answers late waits for the tile '
+          '${isOpen ? 'it takes over' : 'that was just closed'}', () {
+        run(hasRealPlayer: true, (async, watch, tv, container) {
+          players.alive.add(a.streamUrl);
+          watch.watch(a);
+          async.elapse(const Duration(seconds: 1));
+          watch.connect(CastDeviceInfo(id: 'tv', name: 'TV'));
+          final multiView =
+              container.read(multiViewControllerProvider.notifier)..enter();
+          async.elapse(const Duration(seconds: 20));
+          expect(players.created.last.isAudible, isTrue);
+
+          if (!isOpen) multiView.clearSlot(0);
+          tv.answer!.complete(true);
+          async.elapse(const Duration(milliseconds: 3900));
+          expect(players.gate.countOpen(), 0);
+          expect(log, isNot(contains('cast C1')));
+          expect(container.read(castControllerProvider).isPreparing, isTrue);
+
+          async.elapse(const Duration(milliseconds: 200));
+          expect(log.last, 'cast C1');
+          expect(players.gate.countOpen(), 0);
+        });
+      });
+    }
+
+    test('a TV that answers leaves the tiles of other channels alone', () {
+      run(hasRealPlayer: true, (async, watch, tv, container) {
+        players.alive.addAll([a.streamUrl, b.streamUrl]);
+        watch.watch(a);
+        async.elapse(const Duration(seconds: 1));
+        watch.connect(CastDeviceInfo(id: 'tv', name: 'TV'));
+        final multiView =
+            container.read(multiViewControllerProvider.notifier)..enter();
+        async.elapse(const Duration(seconds: 1));
+        multiView.setChannelInSlot(1, b);
+        async.elapse(const Duration(seconds: 1));
+        tv.answer!.complete(true);
+        async.elapse(const Duration(seconds: 10));
+        final slots = container.read(multiViewControllerProvider).slots;
+        expect(slots.map((slot) => slot.channel), [null, b, null, null]);
+        expect(log.last, 'cast C1');
+      });
+    });
+
     test('keeps the channel for later when the cast is stopped', () {
       run((async, watch, tv, container) {
         tv.setConnected(true);

@@ -83,8 +83,11 @@ class WatchController {
     _cast.setPreparing(true);
 
     if (_player.currentChannel != null) await _player.stop();
-    // Also if the user has closed the player just before.
-    if (_player.releasedAt case final releasedAt?) {
+    final multiView = _ref.read(multiViewControllerProvider.notifier);
+    await multiView.giveUp(channel);
+    // Also if the user has closed the player or a tile just before.
+    for (final releasedAt
+        in [_player.releasedAt, multiView.releasedAt].nonNulls) {
       final wait = _releaseBeforeCast - clock.now().difference(releasedAt);
       if (wait > Duration.zero) await Future.delayed(wait);
     }
