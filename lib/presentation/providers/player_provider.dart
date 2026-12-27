@@ -63,7 +63,6 @@ class TrackInfo {
 /// Aspect ratio options
 enum AspectRatioMode {
   auto,
-  fit,
   fill,
   ratio16x9,
   ratio4x3,
@@ -75,8 +74,6 @@ extension AspectRatioModeExtension on AspectRatioMode {
     switch (this) {
       case AspectRatioMode.auto:
         return 'Auto';
-      case AspectRatioMode.fit:
-        return 'Fit';
       case AspectRatioMode.fill:
         return 'Fill';
       case AspectRatioMode.ratio16x9:
@@ -91,8 +88,6 @@ extension AspectRatioModeExtension on AspectRatioMode {
   double? get aspectRatio {
     switch (this) {
       case AspectRatioMode.auto:
-        return null;
-      case AspectRatioMode.fit:
         return null;
       case AspectRatioMode.fill:
         return null;
