@@ -19,12 +19,15 @@ void main() {
   late PlaylistManager manager;
   late String base;
   late Map<String, String> pages;
+  late int requests;
 
   setUp(() async {
     db = useTestDatabase();
     pages = {};
+    requests = 0;
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) {
+      requests++;
       final body = pages[request.uri.queryParameters['action'] ??
           request.uri.path.substring(1)];
       request.response
@@ -121,6 +124,46 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 200));
     expect(container.read(currentChannelProvider)!.streamUrl,
         'http://h/new-token/ESPN.ts');
+  });
+
+  test('two refreshes of a playlist at once are one', () async {
+    pages['a'] = m3u(['ESPN']);
+    pages['b'] = m3u(['FS1']);
+    final a = await manager.addM3uPlaylist(name: 'A', url: '$base/a');
+    final b = await manager.addM3uPlaylist(name: 'B', url: '$base/b');
+
+    requests = 0;
+    await Future.wait([
+      manager.refreshPlaylist(a.id),
+      manager.refreshPlaylist(b.id),
+      manager.refreshPlaylist(a.id),
+    ]);
+    expect(requests, 2);
+
+    // Later it is a new one, also after a failure that both have heard of.
+    pages.remove('a');
+    final failed = [for (var i = 0; i < 2; i++) manager.refreshPlaylist(a.id)];
+    for (final refresh in failed) {
+      await expectLater(refresh, throwsException);
+    }
+    pages['a'] = m3u(['ESPN', 'ESPN 2']);
+    await manager.refreshPlaylist(a.id);
+    expect(await channels(), hasLength(3));
+  });
+
+  test('a refresh does not wait for the old address after it was changed',
+      () async {
+    pages['old'] = m3u(['Old']);
+    final playlist = await manager.addM3uPlaylist(name: 'P', url: '$base/old');
+    pages['new'] = m3u(['New']);
+
+    final outdated = manager.refreshPlaylist(playlist.id);
+    // Whichever is faster: the old list must not win.
+    final failure = expectLater(outdated, throwsA(isA<PlaylistParseException>()));
+    await manager.updatePlaylist(playlistId: playlist.id, url: '$base/new');
+    await manager.refreshPlaylist(playlist.id);
+    await failure;
+    expect([for (final c in await channels()) c.name], ['New']);
   });
 
   test('an empty answer keeps the stored channels', () async {

@@ -162,6 +162,9 @@ class PlaylistManager {
   final Ref _ref;
   final M3uParser _parser = M3uParser();
 
+  /// The refreshes that are running, by playlist.
+  final _refreshes = <int, Future<void>>{};
+
   PlaylistManager(this._ref);
 
   AppDatabase get _db => DatabaseService.instance;
@@ -368,6 +371,8 @@ class PlaylistManager {
           ..where((t) => t.id.equals(playlistId)))
         .getSingleOrNull();
     final isNewGuide = epgUrl != null && epgUrl != playlist?.epgUrl;
+    // A refresh that is still running asks the old address.
+    if (url != null && url != playlist?.url) _refreshes.remove(playlistId);
 
     final updates = PlaylistsCompanion(
       name: name != null ? Value(name) : const Value.absent(),
@@ -475,11 +480,39 @@ class PlaylistManager {
     );
   }
 
-  /// Refresh playlist from source with optional progress callback
+  /// Refresh playlist from source with optional progress callback. Joins a
+  /// refresh of the same playlist that is already running.
   Future<void> refreshPlaylist(
     int playlistId, {
     PlaylistProgressCallback? onProgress,
-  }) async {
+  }) {
+    if (_refreshes[playlistId] case final running?) return running;
+
+    late final Future<void> refresh;
+    refresh = _refresh(playlistId, onProgress).whenComplete(() {
+      if (identical(_refreshes[playlistId], refresh)) {
+        _refreshes.remove(playlistId);
+      }
+    });
+    return _refreshes[playlistId] = refresh;
+  }
+
+  /// Give up a refresh of [playlist] that was started before the user changed
+  /// the address. Its channels are not those of the playlist any more.
+  Future<void> _rejectOutdated(Playlist playlist) async {
+    final stored = await (_db.select(_db.playlists)
+          ..where((t) => t.id.equals(playlist.id)))
+        .getSingleOrNull();
+    if (stored?.url != playlist.url) {
+      throw const PlaylistParseException(
+          'The playlist was changed while it was being refreshed');
+    }
+  }
+
+  Future<void> _refresh(
+    int playlistId,
+    PlaylistProgressCallback? onProgress,
+  ) async {
     final playlist = await (_db.select(_db.playlists)..where((t) => t.id.equals(playlistId))).getSingleOrNull();
     if (playlist == null) return;
 
@@ -507,6 +540,7 @@ class PlaylistManager {
       _rejectEmpty(channels);
 
       await _db.transaction(() async {
+        await _rejectOutdated(playlist);
         final needsGuide = await _storeChannels(playlist.id, channels, onProgress);
         await (_db.update(_db.playlists)..where((t) => t.id.equals(playlist.id)))
             .write(PlaylistsCompanion(
@@ -556,6 +590,7 @@ class PlaylistManager {
     _rejectEmpty(channels);
 
     await _db.transaction(() async {
+      await _rejectOutdated(playlist);
       final needsGuide = await _storeChannels(playlist.id, channels, onProgress);
       await (_db.update(_db.playlists)..where((t) => t.id.equals(playlist.id)))
           .write(PlaylistsCompanion(

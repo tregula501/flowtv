@@ -7,6 +7,9 @@ import '../../l10n/app_localizations.dart';
 ///
 /// Shared by the desktop player panel and the mobile fullscreen player so
 /// both layouts present the same "Casting to X" state with a stop button.
+///
+/// No higher than it has to be: as its texts and buttons, or the least height it
+/// is given. If there is too little for them, they scroll.
 class CastOverlay extends StatelessWidget {
   final String deviceName;
   final CastPlaybackState playbackState;
@@ -16,6 +19,9 @@ class CastOverlay extends StatelessWidget {
   final VoidCallback onRetry;
   final VoidCallback onStop;
 
+  /// Kept free for whatever lies over the overlay.
+  final EdgeInsets padding;
+
   const CastOverlay({
     super.key,
     required this.deviceName,
@@ -23,6 +29,7 @@ class CastOverlay extends StatelessWidget {
     this.failure,
     required this.onRetry,
     required this.onStop,
+    this.padding = EdgeInsets.zero,
   });
 
   @override
@@ -32,29 +39,32 @@ class CastOverlay extends StatelessWidget {
 
     return Container(
       color: Colors.black,
+      padding: padding,
       child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(
-              Icons.cast_connected,
-              color: Colors.blue,
-              size: 64,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              l10n.castingToDevice(deviceName),
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 18,
-                fontWeight: FontWeight.w600,
+        heightFactor: 1,
+        child: SingleChildScrollView(
+          primary: false,
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.cast_connected,
+                color: Colors.blue,
+                size: 48,
               ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 8),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: Text(
+              const SizedBox(height: 12),
+              Text(
+                l10n.castingToDevice(deviceName),
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 4),
+              Text(
                 failure != null
                     ? _failureLabel(l10n, failure)
                     : _playbackLabel(l10n, playbackState),
@@ -64,32 +74,48 @@ class CastOverlay extends StatelessWidget {
                 ),
                 textAlign: TextAlign.center,
               ),
-            ),
-            const SizedBox(height: 24),
-            if (failure != null) ...[
-              ElevatedButton.icon(
-                onPressed: onRetry,
-                icon: const Icon(Icons.refresh),
-                label: Text(l10n.retry),
+              const SizedBox(height: 16),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 12,
+                runSpacing: 8,
+                children: [
+                  if (failure != null)
+                    ElevatedButton.icon(
+                      onPressed: onRetry,
+                      icon: const Icon(Icons.refresh),
+                      label: Text(l10n.retry),
+                      style: _buttonStyle,
+                    ),
+                  ElevatedButton.icon(
+                    onPressed: onStop,
+                    icon: const Icon(Icons.stop),
+                    label: Text(l10n.stopCasting),
+                    style: _buttonStyle.copyWith(
+                      backgroundColor:
+                          WidgetStatePropertyAll(Colors.red.shade700),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 12),
             ],
-            ElevatedButton.icon(
-              onPressed: onStop,
-              icon: const Icon(Icons.stop),
-              label: Text(l10n.stopCasting),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.red.shade700,
-                foregroundColor: Colors.white,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
   }
+
+  static final _buttonStyle = ElevatedButton.styleFrom(
+    foregroundColor: Colors.white,
+    minimumSize: const Size(0, 48),
+    visualDensity: VisualDensity.standard,
+  ).copyWith(
+    side: WidgetStateProperty.resolveWith(
+      (states) => states.contains(WidgetState.focused)
+          ? const BorderSide(color: Colors.white, width: 2)
+          : null,
+    ),
+  );
 
   String _failureLabel(AppLocalizations l10n, CastFailure failure) {
     switch (failure) {
