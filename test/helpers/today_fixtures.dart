@@ -126,6 +126,15 @@ List<Override> todayOverrides({
               for (final feed in event.feeds)
                 if (!channels.any((c) => c.id == feed.channel.id)) feed.channel,
           ])),
+      eventSourceProvider
+          .overrideWith((ref) => switch (ref.watch(channelsProvider).value) {
+                final channels? => (
+                    playlistId: 1,
+                    channels: ListedChannels(channels),
+                    day: DateTime.utc(2026, 12, 26),
+                  ),
+                _ => null,
+              }),
       sportEventsProvider.overrideWithValue(AsyncData(events)),
       programsOnNowProvider.overrideWithValue({
         for (final program in programs) program.channelId: program,

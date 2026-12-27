@@ -943,6 +943,83 @@ void main() {
       expect(find.byType(SearchResults), findsOneWidget);
     });
 
+    testWidgets('Enter goes from the search field to the first result',
+        (tester) async {
+      final container = await _pump(tester, const HomeScreen());
+      await tester.enterText(_searchField, 'nfl');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pump();
+      expect(find.byType(SearchResults), findsOneWidget,
+          reason: 'without the wait for another letter');
+      for (var i = 0; i < 3; i++) {
+        await tester.sendKeyRepeatEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+      }
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      await tester.pump();
+      expect(_watched(container), isEmpty, reason: 'it was only held down');
+
+      final results = find.byType(SearchResults);
+      final first = find.descendant(of: results, matching: find.byType(Pressable));
+      final card = tester.widget<Material>(find
+          .descendant(of: first.first, matching: find.byType(Material))
+          .first);
+      expect((card.shape! as OutlinedBorder).side.width, 2);
+
+      await _press(tester, LogicalKeyboardKey.enter);
+      expect([for (final feed in _raiders.feeds) feed.channel.id],
+          contains(_watched(container).single));
+    });
+
+    testWidgets('Enter goes to the first result also from far down the list',
+        (tester) async {
+      await _pump(tester, const HomeScreen(), events: [], channels: [
+        for (var i = 10; i < 99; i++) listedChannel(i, 'Sports $i'),
+      ]);
+      await _search(tester, 'sports');
+      await tester.drag(find.byType(SearchResults), const Offset(0, -2000));
+      await tester.pump();
+      expect(find.text('Sports 10'), findsNothing);
+
+      await tester.showKeyboard(_searchField);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      for (var i = 0; i < 3; i++) {
+        await tester.pump();
+      }
+      final focused = FocusManager.instance.primaryFocus!.context!
+          .findAncestorWidgetOfExactType<ChannelTile>();
+      expect(focused?.channel.name, 'Sports 10');
+    });
+
+    testWidgets('Enter leaves the keyboard to the page without results',
+        (tester) async {
+      final container = await _pump(tester, const HomeScreen());
+      container.read(currentChannelProvider.notifier).select(_espn);
+      await tester.enterText(_searchField, 'nothing like it');
+      await _press(tester, LogicalKeyboardKey.enter);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pump();
+      expect(find.byType(SearchResults), findsOneWidget,
+          reason: 'without the wait for another letter');
+      await tester.pump();
+      expect(FocusManager.instance.primaryFocus!.debugLabel, 'Home');
+      await _press(tester, LogicalKeyboardKey.keyM);
+      expect(container.read(playerControllerProvider).isMuted, isTrue);
+    });
+
+    testWidgets('on a tablet Enter only closes the keyboard', (tester) async {
+      await _pump(tester, const HomeScreen(),
+          size: _tablet, platform: TargetPlatform.android);
+      await _search(tester, 'nfl');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pump();
+      await tester.pump();
+      expect(tester.testTextInput.hasAnyClients, isFalse);
+      expect(FocusManager.instance.primaryFocus!.debugLabel, 'Home');
+    });
+
     testWidgets('shortcuts survive anything that takes the focus away',
         (tester) async {
       final container = await _pump(tester, const HomeScreen());

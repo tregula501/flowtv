@@ -697,6 +697,10 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     state = state.copyWith(isBuffering: false);
   }
 
+  /// Show that a channel is on its way before it can be opened.
+  void setLoading(bool isLoading) => _updateState((state) =>
+      state.copyWith(isBuffering: isLoading, clearError: isLoading));
+
   /// Apply MPV-specific buffer settings via shared utility
   Future<void> _applyBufferSettings() async {
     final player = _player;
@@ -981,7 +985,11 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
   Future<void> stop() async {
     final session = _beginSession();
     _prebuffer.cancelPrebuffering();
-    state = state.copyWith(isPrebuffering: false, bufferedDuration: Duration.zero);
+    state = state.copyWith(
+      isBuffering: false,
+      isPrebuffering: false,
+      bufferedDuration: Duration.zero,
+    );
     _retry.cancelRetry(_updateState);
     _filmPosition = Duration.zero;
     if (_currentChannel != null) _releasedAt = clock.now();
