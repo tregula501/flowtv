@@ -1152,6 +1152,45 @@ void main() {
       expect(find.textContaining('Games'), findsNothing);
     });
 
+    testWidgets('stays where it was when the player opens', (tester) async {
+      final container = await _pump(
+        tester,
+        const _NextToPlayer(child: SearchResults()),
+        overrides: todayOverrides(events: _busyDay),
+      );
+      container.read(channelSearchQueryProvider.notifier).setQuery('hosts');
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+      final list = tester
+          .state<ScrollableState>(find.byType(Scrollable).first)
+          .position;
+      final layout = tester
+          .widget<AnchoredList>(find.byType(AnchoredList))
+          .layout!(_pc.width);
+      expect(list.maxScrollExtent + _pc.height - layout.height,
+          inInclusiveRange(0, 2));
+
+      // A game, and then a channel below all of them.
+      for (final (offset, type, name, id) in [
+        (600.0, EventCard, 'Visitors 28', 1028),
+        (2700.0, ChannelTile, 'Visitors 27', 1027),
+      ]) {
+        list.jumpTo(offset);
+        await tester.pump();
+        final card =
+            find.ancestor(of: find.text(name), matching: find.byType(type));
+        final top = tester.getTopLeft(card).dy;
+        await tester.tap(card);
+        await tester.pump();
+        expect(_watched(container).last, id);
+        expect(list.pixels, greaterThan(offset + 200));
+        expect(tester.getTopLeft(card).dy, moreOrLessEquals(top));
+        container.read(currentChannelProvider.notifier).select(null);
+        await tester.pump(kDoubleTapTimeout);
+        expect(list.pixels, moreOrLessEquals(offset));
+      }
+    });
+
     testWidgets('says if there is nothing', (tester) async {
       await search(tester, 'curling');
       expect(find.text('Nothing found for "curling"'), findsOneWidget);
