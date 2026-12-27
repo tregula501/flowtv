@@ -26,7 +26,12 @@ class _Manager extends ChannelManager {
 }
 
 void main() {
-  setUp(mockWakelock);
+  setUp(() {
+    mockWakelock();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+            const MethodChannel('window_manager'), (_) async => null);
+  });
 
   final channel = testChannel(1, name: 'Test Channel');
   const screen = Size(1280, 800);
@@ -336,6 +341,102 @@ void main() {
     await finish(tester, controller);
   });
 
+  /// Playing for so long that the controls are gone.
+  Future<PlayerControllerNotifier> pumpWatching(WidgetTester tester) async {
+    final controller = await pumpFullscreen(tester);
+    await controller.setFullscreen(true);
+    await play(tester, controller);
+    await wait(tester, 4000);
+    expect(controlsShown(tester), isFalse);
+    return controller;
+  }
+
+  testWidgets('the controls move in the frame after a tap', (tester) async {
+    final controller = await pumpWatching(tester);
+    final hidden = tester.getTopLeft(find.text('Test Channel')).dy;
+    await tester.tapAt(const Offset(640, 200));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(tester.getTopLeft(find.text('Test Channel')).dy,
+        greaterThan(hidden));
+    await finish(tester, controller);
+  });
+
+  for (final taps in [2, 3]) {
+    testWidgets('$taps quick taps leave fullscreen, also where a button comes up',
+        (tester) async {
+      final controller = await pumpWatching(tester);
+      // Where the button will be, and not yet is.
+      final hidden = tester.getCenter(find.byTooltip('Mute'));
+      final place = Offset(hidden.dx, 760);
+      for (var i = 0; i < taps; i++) {
+        await tester.tapAt(place);
+        await wait(tester, 200 ~/ (taps - 1));
+      }
+      expect(tester.getRect(find.byTooltip('Mute')).contains(place), isTrue);
+      final state = container.read(playerControllerProvider);
+      expect(state.isFullscreen, isFalse);
+      expect(state.isMuted, isFalse);
+
+      // Later it is a button like any other.
+      await wait(tester, 300);
+      await tester.tapAt(place);
+      expect(container.read(playerControllerProvider).isMuted, isTrue);
+      await finish(tester, controller);
+    });
+  }
+
+  testWidgets('the controls stay up until there is a picture', (tester) async {
+    final controller = await pumpWatching(tester);
+    final player = controller.player as FakePlayer;
+
+    // A stall in the middle of a game is no reason to cover it.
+    player.freeze();
+    await wait(tester, 1000);
+    expect(container.read(playerControllerProvider).isBuffering, isTrue);
+    expect(controlsShown(tester), isFalse);
+
+    player.startDelay = const Duration(milliseconds: 3500);
+    controller.playChannel(channel);
+    await wait(tester, 300);
+    expect(controlsShown(tester), isTrue);
+    await tester.tapAt(const Offset(640, 200));
+    await wait(tester, 3400);
+    expect(controlsShown(tester), isTrue, reason: 'still loading');
+    await wait(tester, 3000);
+    expect(controlsShown(tester), isTrue, reason: 'time to look at them');
+    await wait(tester, 1000);
+    expect(controlsShown(tester), isFalse);
+
+    // The connection drops, and nothing comes back.
+    player.alive.clear();
+    player.drop();
+    await wait(tester, 5000);
+    expect(container.read(playerControllerProvider).isReconnecting, isTrue);
+    expect(controlsShown(tester), isTrue);
+    controller.playChannel(channel);
+    await wait(tester, 10000);
+    expect(container.read(playerControllerProvider).error, isNotNull);
+    expect(controlsShown(tester), isTrue);
+    await finish(tester, controller);
+  });
+
+  testWidgets('the title says which feed is on', (tester) async {
+    final controller =
+        await pumpFullscreen(tester, current: raiders.feeds.first.channel);
+    expect(find.text('Feed 1 of 3, NFL, started 7:00 PM'), findsOneWidget);
+    await tester.tap(find.byTooltip('Try another feed'));
+    await tester.pump();
+    expect(find.text('Feed 2 of 3, NFL, started 7:00 PM'), findsOneWidget);
+    await finish(tester, controller);
+
+    container
+        .read(currentChannelProvider.notifier)
+        .select(broncos.feeds.first.channel);
+    await tester.pump();
+    expect(find.text('NFL, started 7:00 PM'), findsOneWidget);
+  });
+
   testWidgets('controls hide during playback and return on mouse movement',
       (tester) async {
     final controller = await pumpFullscreen(tester);
@@ -635,6 +736,18 @@ void main() {
       await press(tester, LogicalKeyboardKey.space);
       expect(heard, [LogicalKeyboardKey.space],
           reason: 'the home screen pauses with it');
+      await finish(tester, controller);
+    });
+
+    testWidgets('shows the controls when M mutes', (tester) async {
+      final controller = await pumpFullscreen(tester, host: host);
+      await play(tester, controller);
+      await wait(tester, 4000);
+      expect(controlsShown(tester), isFalse);
+      await press(tester, LogicalKeyboardKey.keyM);
+      await wait(tester, 300);
+      expect(heard, contains(LogicalKeyboardKey.keyM));
+      expect(controlsShown(tester), isTrue);
       await finish(tester, controller);
     });
   });

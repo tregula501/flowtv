@@ -995,7 +995,7 @@ void main() {
     testWidgets('has a title and every button has a name', (tester) async {
       await pumpPhone(tester);
       expect(find.text('Raiders at Titans'), findsOneWidget);
-      expect(find.text('NFL, started 7:00 PM'), findsOneWidget);
+      expect(find.text('Feed 1 of 4, NFL, started 7:00 PM'), findsOneWidget);
       expect(find.text('Try another feed'), findsOneWidget);
       for (final tooltip in [
         'Close player',
@@ -1093,6 +1093,8 @@ void main() {
       final app = await pumpPhone(tester);
       await swipe(app, -200);
       expect(app.currentId, _broncos.feeds.first.channel.id);
+      expect(find.text('Broncos at Chiefs'), findsOneWidget,
+          reason: 'only the bar at the top says it');
       await swipe(app, -200);
       expect(app.currentId, _blazers.feeds.first.channel.id);
       await swipe(app, 200);

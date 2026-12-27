@@ -726,7 +726,8 @@ mixin AutoHideControls<T extends StatefulWidget> on State<T> {
   static const _hideDelay = Duration(seconds: 3);
 
   /// Keys that move between buttons or press them. The first one only shows the
-  /// controls: hidden buttons must not be pressed by accident.
+  /// controls: hidden buttons must not be pressed by accident. M mutes at once,
+  /// and the controls say so.
   static final _keys = {
     LogicalKeyboardKey.tab,
     LogicalKeyboardKey.arrowUp,
@@ -737,6 +738,7 @@ mixin AutoHideControls<T extends StatefulWidget> on State<T> {
     LogicalKeyboardKey.numpadEnter,
     LogicalKeyboardKey.select,
     LogicalKeyboardKey.space,
+    LogicalKeyboardKey.keyM,
   };
 
   bool controlsVisible = true;

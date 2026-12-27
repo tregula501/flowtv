@@ -32,7 +32,8 @@ String? channelDetail(
 class PlayerTitle extends ConsumerWidget {
   const PlayerTitle({super.key, this.overVideo = false});
 
-  /// Larger and white, for the players that fill the screen.
+  /// Larger and white, for the players that fill the screen. Also with the
+  /// number of the feed, which the panel has below the video.
   final bool overVideo;
 
   @override
@@ -44,9 +45,15 @@ class PlayerTitle extends ConsumerWidget {
     final program = ref.watch(
       programsOnNowProvider.select((programs) => programs[channel.epgId]),
     );
+    final feeds = event?.feeds.length ?? 0;
+    final feedIndex = event?.feedIndexOf(channel.id) ?? -1;
     final detail = event == null
         ? channelDetail(context, channel, program)
-        : eventDetail(context, event, ref.watch(nowProvider));
+        : [
+            if (overVideo && feeds > 1 && feedIndex != -1)
+              AppLocalizations.of(context)!.feedOf(feedIndex + 1, feeds),
+            eventDetail(context, event, ref.watch(nowProvider)),
+          ].join(', ');
 
     return Column(
       mainAxisSize: MainAxisSize.min,
