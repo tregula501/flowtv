@@ -1093,7 +1093,7 @@ class _MobilePlayerScreenState extends ConsumerState<_MobilePlayerScreen> {
                             s.playbackState != CastPlaybackState.idle,),);
                     if (isCasting) return const SizedBox.shrink();
 
-                    final isPlaying = ref.watch(playerControllerProvider.select((s) => s.isPlaying));
+                    final isPlaying = ref.watch(playerControllerProvider.select((s) => s.isActive));
                     final isMuted = ref.watch(playerControllerProvider.select((s) => s.isMuted));
                     return Row(
                       mainAxisAlignment: MainAxisAlignment.center,

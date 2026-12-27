@@ -15,10 +15,18 @@ import '../../core/utils/mpv_buffer_config.dart';
 import '../../core/models/buffer_size.dart';
 export '../../core/models/buffer_size.dart';
 
+import 'channel_provider.dart';
+import 'player/playback_progress.dart';
 import 'player/prebuffer_controller.dart';
 import 'player/retry_controller.dart';
 import 'player/display_mode_controller.dart';
 import 'player/external_player_launcher.dart';
+
+/// Whether mpv has given up on the stream. It logs many errors that it gets
+/// over by itself.
+bool isFatalPlayerError(String error) =>
+    error.startsWith('Failed to open') ||
+    error.startsWith('Failed to recognize file format');
 
 /// Track info for audio/video/subtitle tracks
 class TrackInfo {
@@ -121,6 +129,10 @@ class PlayerState {
   final int retryAttempt; // Current retry attempt (0 = not retrying)
   final int maxRetries; // Maximum retry attempts
 
+  /// Whether playback is wanted, even if a reconnect is still under way. Play
+  /// buttons show "pause" for this.
+  bool get isActive => isPlaying || isReconnecting;
+
   const PlayerState({
     this.isPlaying = false,
     this.isBuffering = false,
@@ -201,6 +213,27 @@ class PlayerState {
   }
 }
 
+/// Creates a native player with its video output. Overridden in tests.
+typedef PlayerFactory = (Player, VideoController?) Function(
+  PlayerConfiguration configuration,
+);
+
+final playerFactoryProvider = Provider<PlayerFactory>((ref) {
+  return (configuration) {
+    final player = Player(configuration: configuration);
+    return (
+      player,
+      VideoController(
+        player,
+        configuration: const VideoControllerConfiguration(
+          // Use hardware acceleration on real devices, software on emulators may help
+          enableHardwareAcceleration: true,
+        ),
+      ),
+    );
+  };
+});
+
 /// Player controller notifier - migrated to Riverpod 3.x Notifier
 class PlayerControllerNotifier extends Notifier<PlayerState> {
   Player? _player;
@@ -210,11 +243,29 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
   // Delegate controllers
   final PrebufferController _prebuffer = PrebufferController();
   final RetryController _retry = RetryController();
+  final PlaybackProgress _progress = PlaybackProgress();
   final DisplayModeController _displayMode = DisplayModeController();
   final ExternalPlayerLauncher _externalPlayer = ExternalPlayerLauncher();
 
   // Channel currently being played (needed for retry & external player)
   Channel? _currentChannel;
+
+  // Bumped by every call that replaces or ends playback. Code that waits
+  // compares it afterwards, so a slow open or refresh cannot bring back a
+  // channel the user has already left.
+  int _session = 0;
+
+  // The user paused while a reconnect was running. The connection is gone, so
+  // resuming has to open the channel again.
+  bool _reopenOnPlay = false;
+
+  // The user has paused. Whatever goes wrong with the connection now can wait
+  // until they want to continue.
+  bool _isPaused = false;
+
+  // Checks whether a stream survives an error that may be harmless.
+  Timer? _errorGraceTimer;
+  static const _errorGrace = Duration(seconds: 3);
 
   // Saved volume for mute/unmute (the stream listener overwrites state.volume)
   double _preMuteVolume = 1.0;
@@ -238,9 +289,11 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
   PlayerState build() {
     // Clean up from any prior build() call (Notifier.build() re-runs on invalidation)
     _isDisposed = false;
+    _session++;
     _prebuffer.dispose();
     _retry.dispose();
     _openStallTimer?.cancel();
+    _errorGraceTimer?.cancel();
     for (final sub in _subscriptions) {
       sub.cancel();
     }
@@ -252,26 +305,31 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     _loadBufferSizeFromDb();
     _initPlayer();
 
-    // Reconnect reopens can stall silently just like the initial open.
-    _retry.onOpenAttempt = _armOpenStallWatchdog;
+    _retry.onOpenAttempt = () {
+      _errorGraceTimer?.cancel();
+      _progress.reset();
+    };
+    _retry.hasPlaybackStarted = () => _progress.started;
+    _retry.mediaFor = _mediaFor;
+    _retry.attemptTimeout = () =>
+        const Duration(seconds: 8) +
+        Duration(seconds: _currentBufferSize.durationSeconds);
 
     // Register disposal callback
     ref.onDispose(() {
       _isDisposed = true;
+      _session++;
       _prebuffer.dispose();
       _retry.dispose();
       _openStallTimer?.cancel();
+      _errorGraceTimer?.cancel();
       for (final sub in _subscriptions) {
         sub.cancel();
       }
       _subscriptions.clear();
       _player?.dispose();
       // Ensure screen can sleep when provider is disposed
-      try {
-        WakelockPlus.disable();
-      } catch (e) {
-        // Silently ignore — app may be shutting down
-      }
+      _setKeepAwake(false);
     });
 
     return const PlayerState();
@@ -332,6 +390,18 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
   }
   Channel? get currentChannel => _currentChannel;
 
+  /// How far the current film has got. Zero for live channels.
+  Duration get filmPosition => _filmPosition;
+  Duration _filmPosition = Duration.zero;
+
+  /// Whether the current channel is playing or on its way to, rather than
+  /// paused by the user.
+  bool get isPlaybackWanted => _currentChannel != null && !_isPaused;
+
+  /// Whether a stream is open that has not shown anything yet.
+  bool get _isStarting =>
+      isPlaybackWanted && !_progress.started && state.error == null;
+
   /// Helper to pass a state-updating function to delegate controllers.
   void _updateState(PlayerState Function(PlayerState) transform) {
     if (!_isDisposed) {
@@ -349,20 +419,12 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     AppLogger.info('Buffer size: ${bufferBytes ~/ 1024 ~/ 1024}MB');
 
     try {
-      _player = Player(
-        configuration: PlayerConfiguration(
-          bufferSize: bufferBytes,
-        ),
+      final (player, videoController) = ref.read(playerFactoryProvider)(
+        PlayerConfiguration(bufferSize: bufferBytes),
       );
+      _player = player;
+      _videoController = videoController;
       AppLogger.info('Player created successfully');
-
-      // Configure VideoController with platform-specific settings
-      const videoConfig = VideoControllerConfiguration(
-        // Use hardware acceleration on real devices, software on emulators may help
-        enableHardwareAcceleration: true,
-      );
-      _videoController = VideoController(_player!, configuration: videoConfig);
-      AppLogger.info('VideoController created with config: enableHardwareAcceleration=${videoConfig.enableHardwareAcceleration}');
     } catch (e, stack) {
       AppLogger.error('Failed to initialize player: $e');
       AppLogger.error('Stack: $stack');
@@ -381,7 +443,11 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
 
     _subscriptions.add(
       _player!.stream.buffering.listen((buffering) {
-        if (!_isDisposed) state = state.copyWith(isBuffering: buffering);
+        if (_isDisposed) return;
+        // The player says it is done as soon as it knows the format. It then
+        // still fills its buffer, up to 15s, before it shows anything.
+        if (!buffering && _isStarting) return;
+        state = state.copyWith(isBuffering: buffering);
       }),
     );
 
@@ -403,7 +469,19 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
 
     _subscriptions.add(
       _player!.stream.position.listen((position) {
-        if (!_isDisposed) state = state.copyWith(position: position);
+        if (_isDisposed) return;
+        final wasStarting = _isStarting;
+        _progress.onPosition(position);
+        if (wasStarting && _progress.started) {
+          state = state.copyWith(isBuffering: false);
+        }
+        // Without a length it is not a film, whatever the playlist says.
+        if ((_currentChannel?.isVod ?? false) &&
+            position > Duration.zero &&
+            position < state.duration) {
+          _filmPosition = position;
+        }
+        state = state.copyWith(position: position);
       }),
     );
 
@@ -417,28 +495,14 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
       _player!.stream.error.listen((error) {
         if (error.isNotEmpty && !_isDisposed) {
           AppLogger.error('Player error: $error');
-          state = state.copyWith(error: error);
-          _retry.handleStreamError(
-            error,
-            player: _player,
-            channel: _currentChannel,
-            updateState: _updateState,
-          );
+          _onPlayerError(error);
         }
       }),
     );
 
     _subscriptions.add(
       _player!.stream.completed.listen((completed) {
-        if (completed && _currentChannel != null && _retry.autoRetryEnabled && !_isDisposed) {
-          AppLogger.warning('Stream completed unexpectedly, attempting reconnect');
-          _retry.handleStreamError(
-            'Stream ended',
-            player: _player,
-            channel: _currentChannel,
-            updateState: _updateState,
-          );
-        }
+        if (completed && !_isDisposed) _onCompleted();
       }),
     );
 
@@ -490,6 +554,111 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     );
   }
 
+  /// Decide what an error reported by the player means.
+  ///
+  /// media_kit forwards every error-level log line of mpv, and most of them do
+  /// not end playback: a damaged audio packet, or one of several addresses of a
+  /// server refusing the connection. Reconnecting on those would interrupt a
+  /// stream that is fine.
+  void _onPlayerError(String error) {
+    // mpv skips the packet and carries on.
+    if (error.startsWith('Error decoding')) return;
+
+    // Already given up on. Late reports must not start all over.
+    if (state.error != null) return;
+
+    if (isFatalPlayerError(error)) {
+      _onStreamFailed(error);
+      return;
+    }
+
+    // A reconnect judges for itself whether the stream comes up.
+    if (_retry.isActive || _isPaused) return;
+    if (_errorGraceTimer?.isActive ?? false) return;
+    final session = _session;
+    final position = _progress.position;
+    _errorGraceTimer = Timer(_errorGrace, () {
+      if (session != _session || _progress.position != position) return;
+      _onStreamFailed(error);
+    });
+  }
+
+  /// The current stream is dead: reconnect, or show the error.
+  void _onStreamFailed(String error) {
+    if (_isDisposed || _currentChannel == null) return;
+    _errorGraceTimer?.cancel();
+    if (_isPaused) {
+      _reopenOnPlay = true;
+      return;
+    }
+    if (!_retry.autoRetryEnabled) {
+      state = state.copyWith(error: error, isBuffering: false);
+      return;
+    }
+    _retry.handleStreamError(
+      error,
+      player: _player,
+      channel: _currentChannel,
+      updateState: _updateState,
+    );
+  }
+
+  /// The stream has ended. Live channels never do, so the connection was lost,
+  /// unless this was a film that has reached its end.
+  void _onCompleted() {
+    final channel = _currentChannel;
+    if (channel == null) return;
+
+    final left = state.duration - _progress.position;
+    if (channel.isVod &&
+        state.duration > Duration.zero &&
+        left < const Duration(seconds: 10)) {
+      AppLogger.info('"${channel.name}" has finished');
+      _openStallTimer?.cancel();
+      _errorGraceTimer?.cancel();
+      _isPaused = true;
+      _reopenOnPlay = true;
+      _filmPosition = Duration.zero;
+      unawaited(_player?.stop());
+      unawaited(_setKeepAwake(false));
+      return;
+    }
+
+    AppLogger.warning('Stream completed unexpectedly');
+    _onStreamFailed('Stream ended');
+  }
+
+  /// Keep the screen on while something is playing.
+  Future<void> _setKeepAwake(bool enabled) async {
+    try {
+      await WakelockPlus.toggle(enable: enabled);
+    } catch (e) {
+      AppLogger.warning('Could not change the wakelock: $e');
+    }
+  }
+
+  /// Start a new session: whatever is still waiting to open a stream gives up.
+  int _beginSession() {
+    _openStallTimer?.cancel();
+    _errorGraceTimer?.cancel();
+    _reopenOnPlay = false;
+    _isPaused = false;
+    _progress.reset();
+    return ++_session;
+  }
+
+  /// Make [channel] the current one without opening it: Play does that.
+  ///
+  /// For a channel that was paused when something else needed its connection.
+  void holdChannel(Channel channel, {Duration startAt = Duration.zero}) {
+    _beginSession();
+    _retry.cancelRetry(_updateState);
+    _currentChannel = channel;
+    _filmPosition = startAt;
+    _isPaused = true;
+    _reopenOnPlay = true;
+  }
+
   /// Apply MPV-specific buffer settings via shared utility
   Future<void> _applyBufferSettings() async {
     final player = _player;
@@ -503,8 +672,20 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     AppLogger.info('Auto-retry ${enabled ? 'enabled' : 'disabled'}');
   }
 
-  /// Play a channel with current buffer settings
-  Future<void> playChannel(Channel channel) async {
+  Media _mediaFor(Channel channel) => _filmPosition > Duration.zero
+      ? Media(channel.streamUrl, start: _filmPosition)
+      : Media(channel.streamUrl);
+
+  /// Play a channel with current buffer settings.
+  ///
+  /// A film that is open already carries on where it was. [startAt] does the
+  /// same for one that is not.
+  Future<void> playChannel(
+    Channel channel, {
+    Duration startAt = Duration.zero,
+  }) async {
+    if (_currentChannel?.id != channel.id) _filmPosition = startAt;
+    final session = _beginSession();
     try {
       // Cancel any existing prebuffer and retry
       _prebuffer.cancelPrebuffering();
@@ -535,6 +716,7 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
 
       // Apply buffer settings before playing (desktop only - uses MPV)
       await _applyBufferSettings();
+      if (session != _session) return;
 
       AppLogger.info('Opening media stream...');
 
@@ -545,40 +727,54 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
       if (_player == null) return;
       // Armed BEFORE open: on a silent server this await never returns.
       _armOpenStallWatchdog();
-      await _player!.open(Media(channel.streamUrl), play: true);
+      await _player!.open(_mediaFor(channel), play: true);
+
+      if (session != _session) return;
 
       AppLogger.info('Media opened successfully, play=true');
 
       // Keep screen awake during playback
-      try {
-        WakelockPlus.enable();
-      } catch (e) {
-        AppLogger.warning('Could not enable wakelock: $e');
-      }
+      unawaited(_setKeepAwake(true));
     } catch (e, stack) {
+      if (session != _session) return;
       AppLogger.error('=== PLAY CHANNEL FAILED ===');
       AppLogger.error('Error: $e');
       AppLogger.error('Stack: $stack');
       _prebuffer.cancelPrebuffering();
-      state = state.copyWith(isPrebuffering: false, bufferedDuration: Duration.zero, error: e.toString());
+      state = state.copyWith(
+        isBuffering: false,
+        isPrebuffering: false,
+        bufferedDuration: Duration.zero,
+        error: e.toString(),
+      );
     }
   }
 
   /// Arm (or re-arm) the open-stall watchdog. If the stream hasn't reached
-  /// healthy playback when it fires — and no error/retry flow has taken over
-  /// by producing an error state — the stream is declared dead: the stalled
+  /// healthy playback when it fires — and no error/retry flow has taken
+  /// over — the stream is declared dead: the stalled
   /// connection is aborted (freeing the provider's connection slot) and the
   /// error card with its Retry button is shown. A healthy stream makes the
   /// timer a no-op, so there is no need to cancel it on success.
-  void _armOpenStallWatchdog() {
+  ///
+  /// [buffered] is how far the buffer was filled when it was last checked.
+  void _armOpenStallWatchdog([Duration buffered = Duration.zero]) {
     _openStallTimer?.cancel();
     _openStallTimer = Timer(_openStallTimeout, () {
       if (_isDisposed || _currentChannel == null) return;
       if (state.error != null) return; // error card already showing
-      if (state.isPlaying && !state.isBuffering) return; // stream is healthy
+      if (_retry.isActive) return; // the reconnect has its own timeout
+      // A stream that has started may be rebuffering right now; that is fine.
+      if (_progress.started) return;
+      // Filling a large buffer takes a while. Fine, as long as more comes in.
+      if (state.bufferedDuration != buffered) {
+        _armOpenStallWatchdog(state.bufferedDuration);
+        return;
+      }
       AppLogger.warning(
-          'Stream stalled: no playback ${_openStallTimeout.inSeconds}s after '
-          'open and no error from mpv — giving up');
+          'Stream stalled: nothing received for ${_openStallTimeout.inSeconds}s '
+          'and no error from mpv — giving up');
+      _errorGraceTimer?.cancel();
       // A server that answers but sends nothing is not a transient failure;
       // don't burn retry attempts on it. Manual Retry stays available.
       _retry.resetRetryState();
@@ -605,7 +801,7 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
   /// the texture down first so no callback can fire into the dead engine.
   Future<void> shutdownForExit() async {
     _isDisposed = true;
-    _openStallTimer?.cancel();
+    _beginSession();
     _prebuffer.dispose();
     _retry.dispose();
     for (final sub in _subscriptions) {
@@ -621,23 +817,23 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
       await player.dispose();
     }
 
-    try {
-      WakelockPlus.disable();
-    } catch (_) {
-      // App is exiting — nothing to do.
-    }
+    await _setKeepAwake(false);
   }
 
   /// Refresh/reload the current channel (useful for frozen streams)
   Future<void> refreshChannel(Channel channel) async {
+    final session = _beginSession();
+    _retry.cancelRetry(_updateState);
     try {
       AppLogger.info('Refreshing channel: ${channel.name}');
       await _player?.stop();
       // Small delay before reopening
       await Future.delayed(const Duration(milliseconds: 300));
+      if (session != _session) return;
       await playChannel(channel);
     } catch (e, stack) {
       AppLogger.error('Failed to refresh channel', e, stack);
+      if (session != _session) return;
       state = state.copyWith(error: e.toString());
     }
   }
@@ -657,33 +853,62 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     await _applyBufferSettings();
 
     // If currently playing a channel and buffer size changed, refresh to apply new buffer
-    if (_currentChannel != null && previousSize != size && state.isPlaying) {
+    final channel = _currentChannel;
+    if (channel != null && previousSize != size && state.isPlaying) {
       AppLogger.info('Refreshing stream to apply new buffer size...');
-      await refreshChannel(_currentChannel!);
+      await refreshChannel(channel);
     }
   }
 
   /// Play/Pause toggle
   Future<void> playPause() async {
-    await _player?.playOrPause();
+    // The player reports "playing" even when nothing is loaded.
+    final isLoaded = _currentChannel != null && !_reopenOnPlay;
+    final isPlaying = isLoaded && (_player?.state.playing ?? false);
+    await (isPlaying || _retry.isActive ? pause() : play());
   }
 
   /// Play
   Future<void> play() async {
+    final channel = _currentChannel ?? ref.read(currentChannelProvider);
+    if (channel == null) return;
+    if (_currentChannel == null || _reopenOnPlay || state.error != null) {
+      // Nothing is loaded to resume.
+      await playChannel(channel);
+      return;
+    }
+    _isPaused = false;
+    if (!_progress.started) {
+      state = state.copyWith(isBuffering: true);
+      _armOpenStallWatchdog();
+    }
     await _player?.play();
   }
 
   /// Pause
   Future<void> pause() async {
+    // A paused stream makes no progress. That does not mean it is dead.
+    _openStallTimer?.cancel();
+    _errorGraceTimer?.cancel();
+    if (_isStarting) state = state.copyWith(isBuffering: false);
+    _isPaused = true;
+    if (_retry.isActive) {
+      // A reconnect would start playing again on its own.
+      _retry.cancelRetry(_updateState);
+      _reopenOnPlay = true;
+      await _player?.stop();
+      return;
+    }
     await _player?.pause();
   }
 
   /// Stop playback and release the stream connection.
   Future<void> stop() async {
-    _openStallTimer?.cancel();
+    final session = _beginSession();
     _prebuffer.cancelPrebuffering();
     state = state.copyWith(isPrebuffering: false, bufferedDuration: Duration.zero);
     _retry.cancelRetry(_updateState);
+    _filmPosition = Duration.zero;
     _currentChannel = null;
 
     // Disable mpv's auto-reconnect before stopping to ensure the HTTP
@@ -699,11 +924,7 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
       await player.stop();
     }
     // Allow screen to sleep when not playing
-    try {
-      WakelockPlus.disable();
-    } catch (e) {
-      AppLogger.warning('Could not disable wakelock: $e');
-    }
+    if (session == _session) await _setKeepAwake(false);
   }
 
   /// Set volume (0.0 to 1.0)

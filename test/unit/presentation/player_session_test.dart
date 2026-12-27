@@ -1,0 +1,449 @@
+import 'package:fake_async/fake_async.dart';
+import 'package:flowtv/presentation/providers/channel_provider.dart';
+import 'package:flowtv/presentation/providers/player_provider.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:media_kit/media_kit.dart' show Media;
+
+import '../../helpers/fake_player.dart';
+
+/// Drives the real player controller against a fake native player.
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(mockWakelock);
+
+  final a = testChannel(1);
+  final b = testChannel(2);
+
+  void run(
+    void Function(FakeAsync async, PlayerControllerNotifier controller,
+            FakePlayer player, PlayerState Function() state)
+        body, {
+    void Function(ProviderContainer container)? prepare,
+  }) {
+    fakeAsync((async) {
+      final players = FakePlayers();
+      final container = ProviderContainer(overrides: [players.override]);
+      container.listen(playerControllerProvider, (_, _) {});
+      prepare?.call(container);
+      final controller = container.read(playerControllerProvider.notifier);
+      final player = players.created.single
+        ..alive.addAll([a.streamUrl, b.streamUrl]);
+
+      body(async, controller, player,
+          () => container.read(playerControllerProvider));
+
+      container.dispose();
+      async.elapse(const Duration(minutes: 1));
+    });
+  }
+
+  test('plays a channel', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 8));
+      expect(player.isAudible, isTrue);
+      expect(state().error, isNull);
+    });
+  });
+
+  test('closing the player during a reconnect stays silent', () {
+    for (var ms = 0; ms < 10000; ms += 250) {
+      run((async, controller, player, state) {
+        controller.playChannel(a);
+        async.elapse(const Duration(seconds: 6));
+        player.drop();
+        async.elapse(Duration(milliseconds: ms));
+
+        controller.stop();
+        async.elapse(const Duration(minutes: 1));
+        expect(player.isAudible, isFalse, reason: 'closed after $ms ms');
+        expect(player.current, isNull, reason: 'closed after $ms ms');
+      });
+    }
+  });
+
+  test('switching channel during a reconnect keeps the new channel', () {
+    for (var ms = 0; ms < 10000; ms += 250) {
+      run((async, controller, player, state) {
+        controller.playChannel(a);
+        async.elapse(const Duration(seconds: 6));
+        player.drop();
+        async.elapse(Duration(milliseconds: ms));
+
+        controller.playChannel(b);
+        async.elapse(const Duration(minutes: 1));
+        expect(player.current, b.streamUrl, reason: 'switched after $ms ms');
+        expect(player.isAudible, isTrue, reason: 'switched after $ms ms');
+        expect(state().isReconnecting, isFalse);
+      });
+    }
+  });
+
+  test('switching channel right after pressing refresh keeps the new one', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      controller.refreshChannel(a);
+      async.elapse(const Duration(milliseconds: 100));
+      controller.playChannel(b);
+      async.elapse(const Duration(seconds: 10));
+      expect(player.current, b.streamUrl);
+    });
+  });
+
+  test('closing the player right after pressing refresh stays closed', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      controller.refreshChannel(a);
+      async.elapse(const Duration(milliseconds: 100));
+      controller.stop();
+      async.elapse(const Duration(seconds: 10));
+      expect(player.current, isNull);
+    });
+  });
+
+  test('a stream that rebuffers 5s after opening is not declared dead', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(milliseconds: 4900));
+      player.freeze();
+      async.elapse(const Duration(seconds: 3));
+      expect(player.current, a.streamUrl);
+      expect(state().error, isNull);
+    });
+  });
+
+  test('a silent channel shows an error and frees the connection', () {
+    run((async, controller, player, state) {
+      player.alive.clear();
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      expect(state().error, contains('not sending any data'));
+      expect(player.current, isNull);
+    });
+  });
+
+  test('a large buffer may take its time to fill', () {
+    run((async, controller, player, state) {
+      player.alive.clear();
+      controller.playChannel(a);
+      for (var s = 1; s <= 15; s++) {
+        async.elapse(const Duration(seconds: 1));
+        player.emitBuffered(Duration(seconds: s));
+        expect(state().isBuffering, isTrue,
+            reason: 'nothing to see yet after $s s');
+        expect(state().error, isNull);
+      }
+      player.alive.add(a.streamUrl);
+      player.open(Media(a.streamUrl));
+      async.elapse(const Duration(seconds: 2));
+      expect(state().isBuffering, isFalse);
+      expect(player.isAudible, isTrue);
+    });
+  });
+
+  test('a channel that goes silent before it has started shows an error', () {
+    run((async, controller, player, state) {
+      player.alive.clear();
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 1));
+      player.emitBuffered(const Duration(seconds: 1));
+      async.elapse(const Duration(seconds: 10));
+      expect(state().error, contains('not sending any data'));
+      expect(state().isBuffering, isFalse);
+      expect(player.current, isNull);
+    });
+  });
+
+  test('nothing seems to load once the player is paused or closed', () {
+    run((async, controller, player, state) {
+      player.alive.clear();
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 1));
+      controller.pause();
+      async.elapse(const Duration(seconds: 1));
+      expect(state().isBuffering, isFalse);
+      controller.play();
+      expect(state().isBuffering, isTrue);
+      controller.stop();
+      async.elapse(const Duration(seconds: 1));
+      expect(state().isBuffering, isFalse);
+    });
+  });
+
+  test('pausing right after opening does not count as a dead channel', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 1));
+      controller.pause();
+      async.elapse(const Duration(seconds: 30));
+      expect(state().error, isNull);
+
+      controller.play();
+      async.elapse(const Duration(seconds: 6));
+      expect(player.isAudible, isTrue);
+      expect(state().error, isNull);
+    });
+  });
+
+  test('pausing during a reconnect is respected, and play reopens', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      player.drop();
+      async.elapse(const Duration(milliseconds: 300));
+      expect(state().isActive, isTrue);
+
+      controller.playPause();
+      async.elapse(const Duration(minutes: 1));
+      expect(player.isAudible, isFalse);
+      expect(state().isActive, isFalse);
+
+      controller.playPause();
+      async.elapse(const Duration(seconds: 6));
+      expect(player.isAudible, isTrue);
+    });
+  });
+
+  test('damaged audio packets do not interrupt playback', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      for (var i = 0; i < 6; i++) {
+        player.emitError('Error decoding audio.');
+        async.elapse(const Duration(milliseconds: 200));
+      }
+      async.elapse(const Duration(seconds: 10));
+      expect(player.opened, ['1']);
+      expect(state().error, isNull);
+    });
+  });
+
+  test('a network error on a stream that keeps playing is ignored', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      player.emitError('tcp: Connection to tcp://example.test:80 failed');
+      async.elapse(const Duration(seconds: 10));
+      expect(player.opened, ['1']);
+    });
+  });
+
+  test('a network error on a stream that froze reconnects', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      player.freeze();
+      player.emitError('tcp: Connection to tcp://example.test:80 failed');
+      async.elapse(const Duration(seconds: 12));
+      expect(player.opened, ['1', '1']);
+      expect(player.isAudible, isTrue);
+      expect(state().isReconnecting, isFalse);
+    });
+  });
+
+  test('keeps trying while the server is silent and recovers when it is back',
+      () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      player.alive.clear();
+      player.drop();
+      async.elapse(const Duration(seconds: 9));
+      expect(player.isAudible, isFalse);
+      expect(state().isReconnecting, isTrue);
+
+      player.alive.add(a.streamUrl);
+      async.elapse(const Duration(seconds: 15));
+      expect(player.isAudible, isTrue);
+      expect(state().isReconnecting, isFalse);
+      expect(state().error, isNull);
+    });
+  });
+
+  test('gives up for good when the provider cannot be reached', () {
+    run((async, controller, player, state) {
+      // What mpv reports for every attempt when the network is down.
+      player.onDeadOpen = (_) {
+        player.emitError('tcp: Failed to resolve hostname example.test');
+        player.emitError('Failed to open x.');
+      };
+      player.alive.clear();
+      controller.playChannel(a);
+      async.elapse(const Duration(minutes: 2));
+      expect(player.opened, hasLength(4), reason: 'one open, three retries');
+      expect(state().error, contains('Connection lost'));
+    });
+  });
+
+  test('a late error does not wipe the message about a silent channel', () {
+    run((async, controller, player, state) {
+      player.alive.clear();
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 4));
+      player.emitError('tcp: Connection reset');
+      async.elapse(const Duration(minutes: 1));
+      expect(player.opened, hasLength(1));
+      expect(state().error, contains('not sending any data'));
+    });
+  });
+
+  test('a large buffer gets the time it needs to fill after a drop', () {
+    run((async, controller, player, state) {
+      controller.setBufferSize(BufferSize.large);
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      player.startDelay = const Duration(seconds: 14);
+      player.drop();
+      async.elapse(const Duration(seconds: 30));
+      expect(player.opened, ['1', '1']);
+      expect(player.isAudible, isTrue);
+      expect(state().isReconnecting, isFalse);
+    });
+  });
+
+  test('a stream that comes good between two attempts is kept', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      // The first attempt lasts 13s with the default buffer, and the second
+      // one starts at least 1.5s after it.
+      player.startDelay = const Duration(milliseconds: 13200);
+      player.drop();
+      async.elapse(const Duration(seconds: 40));
+      expect(player.opened, ['1', '1']);
+      expect(player.isAudible, isTrue);
+    });
+  });
+
+  test('a track without a decoder does not stop the other one', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 1));
+      player.emitError("Failed to initialize a decoder for codec 'x'.");
+      async.elapse(const Duration(seconds: 20));
+      expect(player.opened, ['1']);
+      expect(player.isAudible, isTrue);
+    });
+  });
+
+  test('an error while paused does not start playback', () {
+    for (final error in ['tcp: timed out', 'Failed to open x.']) {
+      run((async, controller, player, state) {
+        controller.playChannel(a);
+        async.elapse(const Duration(seconds: 6));
+        controller.pause();
+        async.elapse(const Duration(seconds: 1));
+        player.emitError(error);
+        async.elapse(const Duration(minutes: 1));
+        expect(player.opened, ['1'], reason: error);
+        expect(player.isAudible, isFalse, reason: error);
+
+        controller.playPause();
+        async.elapse(const Duration(seconds: 6));
+        expect(player.isAudible, isTrue, reason: error);
+      });
+    }
+  });
+
+  test('a film that has ended stays ended until play is pressed', () {
+    final film = testChannel(3, isVod: true);
+    run((async, controller, player, state) {
+      player.alive.add(film.streamUrl);
+      controller.playChannel(film);
+      player.emitDuration(const Duration(seconds: 20));
+      async.elapse(const Duration(seconds: 20));
+      player.drop();
+      async.elapse(const Duration(minutes: 5));
+      expect(player.opened, ['3']);
+      expect(state().isActive, isFalse);
+
+      controller.playPause();
+      async.elapse(const Duration(seconds: 6));
+      expect(player.opened, ['3', '3']);
+      expect(player.isAudible, isTrue);
+    });
+  });
+
+  test('a film that breaks off in the middle is reconnected', () {
+    final film = testChannel(3, isVod: true);
+    run((async, controller, player, state) {
+      player.alive.add(film.streamUrl);
+      controller.playChannel(film);
+      player.emitDuration(const Duration(hours: 2));
+      async.elapse(const Duration(seconds: 20));
+      player.drop();
+      async.elapse(const Duration(seconds: 10));
+      expect(player.opened, ['3', '3']);
+      expect(player.startedAt.last, greaterThan(const Duration(seconds: 15)),
+          reason: 'there is no way to seek back to where it was');
+
+      final position = state().position;
+      controller.refreshChannel(film);
+      async.elapse(const Duration(seconds: 10));
+      expect(player.startedAt.last, position);
+    });
+  });
+
+  test('a film starts at the beginning after it was closed or has ended', () {
+    final film = testChannel(3, isVod: true);
+    for (final ended in [false, true]) {
+      run((async, controller, player, state) {
+        player.alive.add(film.streamUrl);
+        controller.playChannel(film);
+        player.emitDuration(const Duration(seconds: 25));
+        async.elapse(const Duration(seconds: 22));
+        ended ? player.drop() : controller.stop();
+        async.elapse(const Duration(seconds: 1));
+        controller.playChannel(film);
+        async.elapse(const Duration(seconds: 1));
+        expect(player.startedAt, [Duration.zero, Duration.zero],
+            reason: 'ended: $ended');
+      });
+    }
+  });
+
+  test('a live channel in a film group is never opened at a position', () {
+    final live = testChannel(3, isVod: true);
+    run((async, controller, player, state) {
+      player.alive.add(live.streamUrl);
+      controller.playChannel(live);
+      async.elapse(const Duration(seconds: 20));
+      player.drop();
+      async.elapse(const Duration(seconds: 10));
+      expect(player.startedAt, [Duration.zero, Duration.zero]);
+    });
+  });
+
+  test('play opens the selected channel when nothing is loaded', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      controller.stop();
+      async.elapse(const Duration(seconds: 1));
+      controller.playPause();
+      async.elapse(const Duration(seconds: 6));
+      expect(player.opened, ['1', '1']);
+      expect(player.isAudible, isTrue);
+    },
+        prepare: (container) =>
+            container.read(currentChannelProvider.notifier).select(a));
+  });
+
+  test('a channel that fails to open is retried', () {
+    run((async, controller, player, state) {
+      player.alive.clear();
+      player.onDeadOpen = (_) => player.emitError('Failed to open x.');
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 2));
+      expect(state().isReconnecting, isTrue);
+
+      player.alive.add(a.streamUrl);
+      async.elapse(const Duration(seconds: 20));
+      expect(player.isAudible, isTrue);
+      expect(state().error, isNull);
+    });
+  });
+}

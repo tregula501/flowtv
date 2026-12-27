@@ -8,6 +8,12 @@ import '../../data/datasources/local/drift/app_database.dart' show Channel;
 import '../../core/utils/logger.dart';
 import '../../core/utils/mpv_buffer_config.dart';
 import '../../core/models/buffer_size.dart';
+import 'channel_provider.dart';
+import 'player_provider.dart'
+    show
+        isFatalPlayerError,
+        playerControllerProvider,
+        playerFactoryProvider;
 
 /// Maximum number of views in multi-view mode
 const int maxMultiViewChannels = 4;
@@ -92,6 +98,10 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
   /// Per-slot stream subscriptions so we can cancel them individually
   final Map<int, List<StreamSubscription>> _slotSubscriptions = {};
 
+  /// The live player of each slot. Kept outside [state] because riverpod does
+  /// not allow reading state while the provider is being disposed.
+  final Map<int, Player> _players = {};
+
   @override
   MultiViewState build() {
     // Clean up from any prior build() call (Notifier.build() re-runs on invalidation)
@@ -116,16 +126,14 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
 
   /// Create a Player and VideoController for a given slot index.
   /// Returns the (player, videoController) pair.
-  (Player, VideoController) _createPlayerForSlot(int slotIndex) {
+  (Player, VideoController?) _createPlayerForSlot(int slotIndex) {
     // Calculate buffer size: 4MB per second for high-bitrate streams
     final bufferBytes = _bufferSize.durationSeconds * 4 * 1024 * 1024;
 
-    final player = Player(
-      configuration: PlayerConfiguration(
-        bufferSize: bufferBytes,
-      ),
+    final (player, videoController) = ref.read(playerFactoryProvider)(
+      PlayerConfiguration(bufferSize: bufferBytes),
     );
-    final videoController = VideoController(player);
+    _players[slotIndex] = player;
 
     // Set up listeners for the player
     _setupPlayerListeners(slotIndex, player);
@@ -139,39 +147,36 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
   }
 
   /// Dispose a single slot's player and cancel its subscriptions
-  void _disposeSlotPlayer(int slotIndex) {
-    // Cancel subscriptions for this slot
-    final subs = _slotSubscriptions.remove(slotIndex);
-    if (subs != null) {
-      for (final sub in subs) {
-        sub.cancel();
-      }
+  Future<void> _disposeSlotPlayer(int slotIndex) async {
+    for (final sub in _slotSubscriptions.remove(slotIndex) ?? const []) {
+      sub.cancel();
     }
-
-    // Dispose the player if it exists
     try {
-      final slot = state.slots[slotIndex];
-      slot.player?.dispose();
-    } catch (_) {
-      // state may not be initialized yet
+      await _players.remove(slotIndex)?.dispose();
+    } catch (e) {
+      AppLogger.warning('MultiView slot $slotIndex: Dispose failed: $e');
     }
   }
 
   /// Dispose all active players and cancel all subscriptions
-  void _disposeAllPlayers() {
-    for (final entry in _slotSubscriptions.entries) {
-      for (final sub in entry.value) {
-        sub.cancel();
-      }
+  Future<void> _disposeAllPlayers() async {
+    // Detach everything first: a slot may get a new player while the old ones
+    // are still being torn down.
+    final players = _players.values.toList();
+    _players.clear();
+    for (final sub in _slotSubscriptions.values.expand((subs) => subs)) {
+      sub.cancel();
     }
     _slotSubscriptions.clear();
 
-    try {
-      for (final slot in state.slots) {
-        slot.player?.dispose();
+    // One at a time: tearing down several players at once can crash media_kit
+    // on Windows.
+    for (final player in players) {
+      try {
+        await player.dispose();
+      } catch (e) {
+        AppLogger.warning('MultiView: Dispose failed: $e');
       }
-    } catch (_) {
-      // state not yet initialized on first build
     }
   }
 
@@ -206,9 +211,27 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
 
     subs.add(
       player.stream.error.listen((error) {
-        if (error.isNotEmpty) {
-          AppLogger.error('MultiView slot $index error: $error');
-          _updateSlot(index, (slot) => slot.copyWith(error: error));
+        if (error.isEmpty) return;
+        AppLogger.error('MultiView slot $index error: $error');
+        // A tile that shows a picture gets over it. If not, the stream ends.
+        final isShowing = player.state.position > Duration.zero;
+        if (isShowing && !isFatalPlayerError(error)) return;
+        _updateSlot(index, (slot) => slot.copyWith(error: error));
+      }),
+    );
+
+    subs.add(
+      player.stream.completed.listen((completed) {
+        if (!completed) return;
+        AppLogger.warning('MultiView slot $index: Stream ended');
+        _updateSlot(index, (slot) => slot.copyWith(error: 'Stream ended'));
+      }),
+    );
+
+    subs.add(
+      player.stream.position.listen((position) {
+        if (position > Duration.zero && state.slots[index].error != null) {
+          _updateSlot(index, (slot) => slot.copyWith(clearError: true));
         }
       }),
     );
@@ -236,19 +259,72 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
     state = state.copyWith(slots: newSlots);
   }
 
-  /// Enable multi-view mode
-  void enableMultiView() {
+  /// What was playing on the home screen when multi-view was opened. Kept here
+  /// and not in the screen, so that it survives leaving and coming straight
+  /// back.
+  ({Channel channel, bool wasPlaying, Duration filmPosition})? _interrupted;
+
+  /// Open multi-view.
+  ///
+  /// The main player has to go: it would keep sounding underneath, with no
+  /// control to silence it, and hold one of the provider's connections.
+  void enter() {
     state = state.copyWith(isEnabled: true);
     AppLogger.info('Multi-view enabled');
+
+    final mainPlayer = ref.read(playerControllerProvider.notifier);
+    final channel = mainPlayer.currentChannel;
+    if (channel != null) {
+      resumeOnLeave(
+        channel,
+        wasPlaying: mainPlayer.isPlaybackWanted,
+        filmPosition: mainPlayer.filmPosition,
+      );
+      mainPlayer.stop();
+    }
+  }
+
+  /// Have [channel] take over the main player again once multi-view is closed.
+  void resumeOnLeave(
+    Channel channel, {
+    bool wasPlaying = true,
+    Duration filmPosition = Duration.zero,
+  }) =>
+      _interrupted = (
+        channel: channel,
+        wasPlaying: wasPlaying,
+        filmPosition: filmPosition,
+      );
+
+  /// Close multi-view and give the main player back what it was playing.
+  Future<void> leave() async {
+    // Wait for the connections to close before opening another one.
+    await disableMultiView();
+    if (state.isEnabled) return; // opened again in the meantime
+
+    final interrupted = _interrupted;
+    _interrupted = null;
+    if (interrupted == null) return;
+
+    // The player may have been closed, or used for something else, by now.
+    final mainPlayer = ref.read(playerControllerProvider.notifier);
+    final selected = ref.read(currentChannelProvider);
+    if (selected?.id != interrupted.channel.id ||
+        mainPlayer.currentChannel != null) {
+      return;
+    }
+    if (interrupted.wasPlaying) {
+      await mainPlayer.playChannel(interrupted.channel,
+          startAt: interrupted.filmPosition);
+    } else {
+      mainPlayer.holdChannel(interrupted.channel,
+          startAt: interrupted.filmPosition);
+    }
   }
 
   /// Disable multi-view mode and dispose all active players
   Future<void> disableMultiView() async {
-    // Dispose all active players and cancel all subscriptions
-    for (var i = 0; i < state.slots.length; i++) {
-      _disposeSlotPlayer(i);
-    }
-
+    // Clear the slots first so no video widget is left on a disposed player.
     final newSlots = state.slots
         .map((slot) => slot.copyWith(
               clearChannel: true,
@@ -256,6 +332,7 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
               clearPlayer: true,
               isPlaying: false,
               isBuffering: false,
+              isAudioActive: slot.index == 0,
             ))
         .toList();
 
@@ -264,6 +341,7 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
       slots: newSlots,
       activeAudioSlot: 0,
     );
+    await _disposeAllPlayers();
     AppLogger.info('Multi-view disabled, all players disposed');
   }
 
@@ -272,10 +350,10 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
     if (slotIndex < 0 || slotIndex >= state.slots.length) return;
 
     final slot = state.slots[slotIndex];
+    Player? player;
 
     try {
       // Lazy-initialize player if this slot doesn't have one yet
-      Player player;
       if (slot.player == null) {
         final (newPlayer, newController) = _createPlayerForSlot(slotIndex);
         player = newPlayer;
@@ -301,9 +379,13 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
         );
       }
 
+      // Players start at full volume. Only the active slot may be heard.
+      await player.setVolume(slotIndex == state.activeAudioSlot ? 100 : 0);
       await player.open(Media(channel.streamUrl));
       AppLogger.info('MultiView slot $slotIndex: Playing ${channel.name}');
     } catch (e) {
+      // The slot was cleared or multi-view was closed while opening.
+      if (player != null && _players[slotIndex] != player) return;
       AppLogger.error('MultiView slot $slotIndex: Failed to play', e);
       _updateSlot(slotIndex, (s) => s.copyWith(error: e.toString()));
     }
@@ -312,9 +394,6 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
   /// Clear a slot (stop playback, dispose player, free resources)
   Future<void> clearSlot(int slotIndex) async {
     if (slotIndex < 0 || slotIndex >= state.slots.length) return;
-
-    // Dispose the player and cancel subscriptions for this slot
-    _disposeSlotPlayer(slotIndex);
 
     _updateSlot(
       slotIndex,
@@ -326,6 +405,7 @@ class MultiViewControllerNotifier extends Notifier<MultiViewState> {
         isBuffering: false,
       ),
     );
+    await _disposeSlotPlayer(slotIndex);
 
     AppLogger.info('MultiView slot $slotIndex: Cleared and player disposed');
   }

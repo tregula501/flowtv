@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
@@ -20,21 +22,80 @@ class FullscreenPlayerScreen extends ConsumerStatefulWidget {
 
 class _FullscreenPlayerScreenState
     extends ConsumerState<FullscreenPlayerScreen> {
+  static const _hideDelay = Duration(seconds: 3);
+
   bool _showControls = true;
-  bool _isHovering = false;
+  Timer? _hideTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleHide();
+    if (Platform.isAndroid || Platform.isIOS) {
+      // Sticky: a swipe from the edge shows the bars, then they hide again.
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    }
+  }
+
+  @override
+  void dispose() {
+    _hideTimer?.cancel();
+    if (Platform.isAndroid || Platform.isIOS) {
+      SystemChrome.setEnabledSystemUIMode(
+        SystemUiMode.manual,
+        overlays: SystemUiOverlay.values,
+      );
+    }
+    super.dispose();
+  }
+
+  /// Hide the title and controls once nothing has been touched for a while.
+  /// They stay up while the video is paused.
+  void _scheduleHide() {
+    _hideTimer?.cancel();
+    _hideTimer = Timer(_hideDelay, () {
+      if (mounted && ref.read(playerControllerProvider).isPlaying) {
+        setState(() => _showControls = false);
+      }
+    });
+  }
+
+  void _onActivity() {
+    if (!_showControls) setState(() => _showControls = true);
+    _scheduleHide();
+  }
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    final isPrebuffering = ref.watch(playerControllerProvider.select((s) => s.isPrebuffering));
-    final isReconnecting = ref.watch(playerControllerProvider.select((s) => s.isReconnecting));
-    final isBuffering = ref.watch(playerControllerProvider.select((s) => s.isBuffering));
+    final isPrebuffering = ref.watch(
+      playerControllerProvider.select((s) => s.isPrebuffering),
+    );
+    final isReconnecting = ref.watch(
+      playerControllerProvider.select((s) => s.isReconnecting),
+    );
+    final isBuffering = ref.watch(
+      playerControllerProvider.select((s) => s.isBuffering),
+    );
     final error = ref.watch(playerControllerProvider.select((s) => s.error));
-    final retryAttempt = ref.watch(playerControllerProvider.select((s) => s.retryAttempt));
-    final maxRetries = ref.watch(playerControllerProvider.select((s) => s.maxRetries));
-    final bufferedDuration = ref.watch(playerControllerProvider.select((s) => s.bufferedDuration));
-    final bufferSize = ref.watch(playerControllerProvider.select((s) => s.bufferSize));
-    final isPlaying = ref.watch(playerControllerProvider.select((s) => s.isPlaying));
+    final retryAttempt = ref.watch(
+      playerControllerProvider.select((s) => s.retryAttempt),
+    );
+    final maxRetries = ref.watch(
+      playerControllerProvider.select((s) => s.maxRetries),
+    );
+    final bufferedDuration = ref.watch(
+      playerControllerProvider.select((s) => s.bufferedDuration),
+    );
+    final bufferSize = ref.watch(
+      playerControllerProvider.select((s) => s.bufferSize),
+    );
+    ref.listen(playerControllerProvider.select((s) => s.isPlaying), (
+      _,
+      playing,
+    ) {
+      if (playing) _scheduleHide();
+    });
     final playerController = ref.read(playerControllerProvider.notifier);
     final currentChannel = ref.watch(currentChannelProvider);
     // Keep the video edge-to-edge but offset the control overlays so they
@@ -91,8 +152,8 @@ class _FullscreenPlayerScreenState
                 child: LinearProgressIndicator(
                   value: bufferSize.durationSeconds > 0
                       ? (bufferedDuration.inMilliseconds /
-                              (bufferSize.durationSeconds * 1000))
-                          .clamp(0.0, 1.0)
+                                (bufferSize.durationSeconds * 1000))
+                            .clamp(0.0, 1.0)
                       : 0.0,
                   backgroundColor: Colors.white24,
                   valueColor: const AlwaysStoppedAnimation<Color>(Colors.blue),
@@ -163,18 +224,14 @@ class _FullscreenPlayerScreenState
                   const SizedBox(height: 8),
                   Text(
                     l10n.playbackError,
-                    style: Theme.of(context)
-                        .textTheme
-                        .titleMedium
-                        ?.copyWith(color: Colors.white),
+                    style: Theme.of(
+                      context,
+                    ).textTheme.titleMedium?.copyWith(color: Colors.white),
                   ),
                   const SizedBox(height: 4),
                   Text(
                     error,
-                    style: const TextStyle(
-                      color: Colors.white70,
-                      fontSize: 12,
-                    ),
+                    style: const TextStyle(color: Colors.white70, fontSize: 12),
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 12),
@@ -190,147 +247,138 @@ class _FullscreenPlayerScreenState
           )
         : const SizedBox.shrink(key: ValueKey('noerror'));
 
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        // Exit fullscreen and go back
-        playerController.setFullscreen(false);
-        Navigator.of(context).pop();
-      },
-      child: Scaffold(
-        backgroundColor: Colors.black,
-        body: MouseRegion(
-        onEnter: (_) => setState(() {
-          _isHovering = true;
-          _showControls = true;
-        }),
-        onExit: (_) => setState(() {
-          _isHovering = false;
-          if (isPlaying) {
-            Future.delayed(const Duration(seconds: 3), () {
-              // Read fresh state to avoid stale closure
-              if (mounted && !_isHovering &&
-                  ref.read(playerControllerProvider).isPlaying) {
-                setState(() => _showControls = false);
-              }
-            });
-          }
-        }),
-        child: GestureDetector(
-          onTap: () => setState(() => _showControls = !_showControls),
-          onDoubleTap: () => playerController.toggleFullscreen(),
-          child: Stack(
-            children: [
-              // Video fills entire screen
-              Positioned.fill(
-                child: Video(
-                  controller: playerController.videoController,
-                  controls: NoVideoControls,
-                ),
+    // System back is handled in app.dart. This screen is not a route, so
+    // popping from here would remove the only page of the app.
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: MouseRegion(
+        cursor: _showControls ? MouseCursor.defer : SystemMouseCursors.none,
+        onHover: (_) => _onActivity(),
+        child: Stack(
+          // Without this the stack takes the size of its only unpositioned
+          // children, the overlays, and is 0x0 whenever they are empty.
+          fit: StackFit.expand,
+          children: [
+            // Video fills entire screen
+            Positioned.fill(
+              child: Video(
+                controller: playerController.videoController,
+                controls: NoVideoControls,
               ),
+            ),
 
-              // Buffering / reconnecting / prebuffering — cross-faded
-              AnimatedSwitcher(
-                duration: MotionTokens.base,
-                child: statusOverlay,
+            // Behind the controls, not around them: their buttons would have
+            // to wait for a possible double tap, and lose to it.
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  setState(() => _showControls = !_showControls);
+                  _scheduleHide();
+                },
+                onDoubleTap: () => playerController.toggleFullscreen(),
               ),
+            ),
 
-              // Error message — cross-faded
-              AnimatedSwitcher(
-                duration: MotionTokens.base,
-                child: errorOverlay,
-              ),
+            // Buffering / reconnecting / prebuffering — cross-faded
+            AnimatedSwitcher(duration: MotionTokens.base, child: statusOverlay),
 
-              // Top bar with channel info (animated). Offset by the system
-              // top inset (status bar / cutout) so the overlay sits flush
-              // below it on edge-to-edge devices.
-              AnimatedPositioned(
-                duration: MotionTokens.base,
-                top: _showControls ? mediaPadding.top : -80,
-                left: mediaPadding.left,
-                right: mediaPadding.right,
-                child: Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        Colors.black.withValues(alpha: 0.7),
-                        Colors.transparent,
-                      ],
-                    ),
+            // Error message — cross-faded
+            AnimatedSwitcher(duration: MotionTokens.base, child: errorOverlay),
+
+            // Top bar with channel info (animated). Offset by the system
+            // top inset (status bar / cutout) so the overlay sits flush
+            // below it on edge-to-edge devices.
+            AnimatedPositioned(
+              duration: MotionTokens.base,
+              top: _showControls ? mediaPadding.top : -80,
+              left: mediaPadding.left,
+              right: mediaPadding.right,
+              child: Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.black.withValues(alpha: 0.7),
+                      Colors.transparent,
+                    ],
                   ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            currentChannel.name,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          if (currentChannel.group != null)
                             Text(
-                              currentChannel.name,
+                              currentChannel.group!,
                               style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 18,
-                                fontWeight: FontWeight.w600,
+                                color: Colors.white54,
+                                fontSize: 14,
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
-                            if (currentChannel.group != null)
-                              Text(
-                                currentChannel.group!,
-                                style: const TextStyle(
-                                  color: Colors.white54,
-                                  fontSize: 14,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                          ],
+                        ],
+                      ),
+                    ),
+                    // Exit fullscreen hint (desktop only — has ESC key)
+                    if (!Platform.isAndroid && !Platform.isIOS)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          l10n.escToExitFullscreen,
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 12,
+                          ),
                         ),
                       ),
-                      // Exit fullscreen hint (desktop only — has ESC key)
-                      if (!Platform.isAndroid && !Platform.isIOS)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.2),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            l10n.escToExitFullscreen,
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
+                  ],
                 ),
               ),
+            ),
 
-              // Bottom controls (animated). Lift by the system bottom inset
-              // (nav bar / gesture area) so play/pause/volume/refresh remain
-              // visible on edge-to-edge devices (Android 15+, foldables like
-              // ZFold6).
-              AnimatedPositioned(
-                duration: MotionTokens.base,
-                bottom: _showControls ? mediaPadding.bottom : -80,
-                left: mediaPadding.left,
-                right: mediaPadding.right,
-                child: const VideoPlayerControls(),
+            // Bottom controls (animated). Lift by the system bottom inset
+            // (nav bar / gesture area) so play/pause/volume/refresh remain
+            // visible on edge-to-edge devices (Android 15+, foldables like
+            // ZFold6).
+            AnimatedPositioned(
+              duration: MotionTokens.base,
+              bottom: _showControls ? mediaPadding.bottom : -80,
+              left: mediaPadding.left,
+              right: mediaPadding.right,
+              // Using the controls keeps them on screen.
+              child: Listener(
+                onPointerDown: (_) => _hideTimer?.cancel(),
+                onPointerUp: (_) => _scheduleHide(),
+                onPointerCancel: (_) => _scheduleHide(),
+                child: const VideoPlayerControls(autoHide: false),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
-    ),
     );
   }
 }

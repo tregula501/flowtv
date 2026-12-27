@@ -27,7 +27,7 @@ class _MultiViewScreenState extends ConsumerState<MultiViewScreen> {
     super.initState();
     // Enable multi-view when screen opens
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(multiViewControllerProvider.notifier).enableMultiView();
+      if (mounted) ref.read(multiViewControllerProvider.notifier).enter();
     });
   }
 
@@ -64,7 +64,12 @@ class _MultiViewScreenState extends ConsumerState<MultiViewScreen> {
     final l10n = AppLocalizations.of(context)!;
     final multiViewState = ref.watch(multiViewControllerProvider);
 
-    return KeyboardListener(
+    return PopScope(
+      // Runs for every way out: the arrow, ESC and system back.
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) ref.read(multiViewControllerProvider.notifier).leave();
+      },
+      child: KeyboardListener(
       focusNode: _focusNode,
       onKeyEvent: _handleKeyEvent,
       autofocus: true,
@@ -75,14 +80,7 @@ class _MultiViewScreenState extends ConsumerState<MultiViewScreen> {
           title: Text(l10n.multiView),
           leading: IconButton(
             icon: const Icon(Icons.arrow_back),
-            onPressed: () async {
-              await ref
-                  .read(multiViewControllerProvider.notifier)
-                  .disableMultiView();
-              if (context.mounted) {
-                Navigator.pop(context);
-              }
-            },
+            onPressed: () => Navigator.pop(context),
           ),
           actions: [
             // Audio source indicator
@@ -174,6 +172,7 @@ class _MultiViewScreenState extends ConsumerState<MultiViewScreen> {
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -283,6 +282,9 @@ class _MultiViewTileState extends State<_MultiViewTile> {
               Video(
                 controller: widget.slot.videoController!,
                 controls: NoVideoControls,
+                // It pauses by itself when the app goes to the background, and
+                // there is no play button here.
+                resumeUponEnteringForegroundMode: true,
               )
             else
               _buildEmptySlot(),
