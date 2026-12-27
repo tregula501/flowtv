@@ -28,6 +28,9 @@ void main() {
     ready: Duration(seconds: 4),
     answer: Duration(milliseconds: 1500),
     stall: Duration(milliseconds: 600),
+    stuck: Duration(milliseconds: 800),
+    stuckBytes: 4000,
+    startSegments: 2,
     giveUp: Duration(seconds: 2),
     retry: Duration(milliseconds: 100),
   );
@@ -285,12 +288,69 @@ void main() {
     expect(await get(address!), isNotNull);
   });
 
-  test('gives up when data arrives but no video comes out', () async {
+  test('tells the receiver how far to stay behind', () async {
+    channels['/a'] = sends(forever, (_) {});
+    final playlist = await get((await proxy.start(url('a')))!);
+    expect(playlist!.split('\n').take(2),
+        ['#EXTM3U', '#EXT-X-SERVER-CONTROL:HOLD-BACK=10.0']);
+  });
+
+  test('waits until there is a reserve', () async {
+    final patient = HlsProxyService.forTesting(
+      tempDir: temp,
+      gate: ConnectionGate(),
+      timing: const HlsProxyTiming(startSegments: 4),
+      launchFfmpeg: (args, workingDir) async {
+        final process = await Process.start(dart, [fakeFfmpeg, ...args],
+            workingDirectory: workingDir);
+        processes.add(process);
+        return process;
+      },
+    );
+    channels['/a'] = sends(forever, (_) {});
+    final playlist = await get((await patient.start(url('a')))!);
+    expect(RegExp('seg_').allMatches(playlist!).length, greaterThan(3));
+    await patient.stop();
+  });
+
+  test('starts ffmpeg again when it hangs at the start', () async {
+    var isFirst = true;
+    channels['/a'] = (socket) async {
+      if (isFirst) await sendChunk(socket, '?');
+      isFirst = false;
+      await sends(forever, (_) {})(socket);
+    };
+    expect(await proxy.start(url('a')), isNotNull);
+    expect(processes, hasLength(2));
+    expect(running, hasLength(1));
+  });
+
+  test('starts ffmpeg again when it hangs in the middle', () async {
+    var isFirst = true;
+    channels['/a'] = sends(const Duration(milliseconds: 500), (socket) async {
+      if (isFirst) await sendChunk(socket, '?');
+      isFirst = false;
+      await sends(forever, (_) {})(socket);
+    });
+    final address = await proxy.start(url('a'));
+    final before = await lastSegment(address!);
+    await until(() => processes.length > 1);
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    expect(await lastSegment(address), greaterThan(before + 3));
+    expect(failures, 0);
+  });
+
+  test('gives up when no video ever comes out', () async {
     channels['/a'] = sends(const Duration(milliseconds: 500), (socket) async {
       await sendChunk(socket, '?');
       await sends(forever, (_) {})(socket);
     });
     expect(await proxy.start(url('a')), isNotNull);
+    // Every ffmpeg gets stuck again.
+    channels['/a'] = (socket) async {
+      await sendChunk(socket, '?');
+      await sends(forever, (_) {})(socket);
+    };
     await until(() => failures > 0);
     expect(failures, 1);
     expect(proxy.isRunning, isFalse);

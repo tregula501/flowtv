@@ -65,12 +65,26 @@ class CastService implements ICastService {
   int _castId = 0;
 
   bool _hasPlayed = false;
-  bool _hasRetried = false;
   DateTime? _lastErrorAt;
+
+  /// How often the TV was told again to play the same stream. Forgotten once it
+  /// has played for a while.
+  int _reloads = 0;
+  static const _maxReloads = 2;
+  Timer? _stableTimer;
+  static const _stableAfter = Duration(minutes: 1);
 
   // Runs while the TV sits idle although it was told to play something.
   Timer? _idleTimer;
   static const _idleTimeout = Duration(seconds: 40);
+
+  /// How long a TV that has reported an error gets to recover by itself.
+  static const _recoverTimeout = Duration(seconds: 4);
+
+  // Runs while the TV is waiting for data. It can stay like that for good
+  // without ever reporting an error.
+  Timer? _bufferingTimer;
+  static const _bufferingTimeout = Duration(seconds: 25);
 
   // Runs while the session is gone. The plugin reports a short network dropout
   // the same way as a session that has ended for good.
@@ -165,6 +179,12 @@ class CastService implements ICastService {
           );
 
           final wasConnected = _sessionState.isConnected;
+          if (!isConnected) {
+            // The TV cannot be told anything now.
+            _idleTimer?.cancel();
+            _bufferingTimer?.cancel();
+            _stableTimer?.cancel();
+          }
 
           _sessionState = _sessionState.copyWith(
             isConnected: isConnected,
@@ -257,6 +277,22 @@ class CastService implements ICastService {
                 _fail(CastFailure.stoppedOnTv);
                 return;
               }
+          }
+
+          if (playbackState == CastPlaybackState.playing) {
+            if (!(_stableTimer?.isActive ?? false)) {
+              _stableTimer = Timer(_stableAfter, () => _reloads = 0);
+            }
+          } else {
+            _stableTimer?.cancel();
+          }
+          if (playbackState == CastPlaybackState.buffering ||
+              playbackState == CastPlaybackState.loading) {
+            if (!(_bufferingTimer?.isActive ?? false)) {
+              _bufferingTimer = Timer(_bufferingTimeout, _reloadOrFail);
+            }
+          } else {
+            _bufferingTimer?.cancel();
           }
 
           if (playbackState != CastPlaybackState.idle) {
@@ -450,6 +486,8 @@ class CastService implements ICastService {
     _previousUrl = _loadedUrl ?? _previousUrl;
     _loadedUrl = null;
     _idleTimer?.cancel();
+    _bufferingTimer?.cancel();
+    _stableTimer?.cancel();
   }
 
   /// The current cast cannot go on. Free the provider's connection and say so.
@@ -503,11 +541,7 @@ class CastService implements ICastService {
 
   /// The TV reported a playback error.
   void _onPlaybackError() {
-    final media = _media;
-    // Once a stream has played, errors are gaps in the buffer that it gets over
-    // by itself. Loading again would reset the player and freeze the picture.
-    // If it does not recover, [_watchIdle] notices.
-    if (media == null || _hasPlayed || !_sessionState.isConnected) return;
+    if (_media == null || !_sessionState.isConnected) return;
 
     // The Cast SDK reports every error twice in rapid succession.
     final now = DateTime.now();
@@ -517,13 +551,28 @@ class CastService implements ICastService {
       return;
     }
 
-    if (_hasRetried) {
+    if (!_hasPlayed) {
+      _reloadOrFail();
+      return;
+    }
+    // A stream that has played may only have a gap and get over it by itself.
+    // Loading it again would interrupt the picture.
+    _idleTimer?.cancel();
+    _idleTimer = Timer(_recoverTimeout, _reloadOrFail);
+  }
+
+  /// Tell the TV once more to play the stream, unless that did not help before.
+  void _reloadOrFail() {
+    final media = _media;
+    if (media == null) return;
+    _idleTimer?.cancel();
+    _bufferingTimer?.cancel();
+    if (_reloads >= _maxReloads) {
       _fail(CastFailure.notPlaying);
       return;
     }
-    // Chromecasts often need a second load after the initial buffering.
-    _hasRetried = true;
-    AppLogger.info('Cast: Stream error — loading "${media.title}" again');
+    _reloads++;
+    AppLogger.info('Cast: The TV has stopped - loading "${media.title}" again');
     _load(media, _castId);
   }
 
@@ -544,7 +593,7 @@ class CastService implements ICastService {
     _endCast();
     _media = media;
     _hasPlayed = false;
-    _hasRetried = false;
+    _reloads = 0;
     _lastErrorAt = null;
     _sessionState = _sessionState.copyWith(
       playbackState: CastPlaybackState.loading,

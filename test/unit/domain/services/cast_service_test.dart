@@ -142,10 +142,76 @@ void main() {
       expect(sent, ['loadMedia ${a.url}', 'loadMedia ${a.url}']);
       expect(state().failure, isNull);
 
-      // DateTime.now() is not faked: make the next error a separate one.
       async.elapse(const Duration(seconds: 41));
       expect(state().failure, CastFailure.notPlaying);
       expect(state().playbackState, CastPlaybackState.idle);
+    });
+  });
+
+  test('a TV that stops with an error while playing is told again', () {
+    run(() {
+      tvConnected();
+      cast(a);
+      tvReports(CastMediaPlayerState.playing, url: a.url);
+      sent.clear();
+      tvFails(url: a.url);
+      expect(sent, isEmpty, reason: 'it may recover by itself');
+      expect(state().playbackState, CastPlaybackState.buffering);
+      async.elapse(const Duration(seconds: 5));
+      expect(sent, ['loadMedia ${a.url}']);
+
+      tvReports(CastMediaPlayerState.playing, url: a.url);
+      async.elapse(const Duration(minutes: 2));
+      expect(sent, hasLength(1));
+      expect(state().playbackState, CastPlaybackState.playing);
+    });
+  });
+
+  test('a short gap while playing does not interrupt the picture', () {
+    run(() {
+      tvConnected();
+      cast(a);
+      tvReports(CastMediaPlayerState.playing, url: a.url);
+      sent.clear();
+      tvFails(url: a.url);
+      async.elapse(const Duration(seconds: 2));
+      tvReports(CastMediaPlayerState.playing, url: a.url);
+      async.elapse(const Duration(minutes: 2));
+      expect(sent, isEmpty);
+    });
+  });
+
+  test('a TV that waits for data for good is told again, then given up', () {
+    run(() {
+      tvConnected();
+      cast(a);
+      sent.clear();
+      for (var i = 1; i <= 2; i++) {
+        tvReports(CastMediaPlayerState.buffering, url: a.url);
+        async.elapse(const Duration(seconds: 26));
+        expect(sent, hasLength(i));
+        expect(state().failure, isNull);
+      }
+      tvReports(CastMediaPlayerState.buffering, url: a.url);
+      async.elapse(const Duration(seconds: 26));
+      expect(sent, hasLength(2));
+      expect(state().failure, CastFailure.notPlaying);
+    });
+  });
+
+  test('gets its attempts back after playing for a while', () {
+    run(() {
+      tvConnected();
+      cast(a);
+      sent.clear();
+      for (var i = 1; i <= 5; i++) {
+        tvReports(CastMediaPlayerState.playing, url: a.url);
+        async.elapse(const Duration(seconds: 70));
+        tvReports(CastMediaPlayerState.buffering, url: a.url);
+        async.elapse(const Duration(seconds: 26));
+        expect(sent, hasLength(i));
+      }
+      expect(state().failure, isNull);
     });
   });
 

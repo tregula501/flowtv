@@ -338,9 +338,12 @@ class HlsProxyService {
 /// How patient the proxy is.
 class HlsProxyTiming {
   const HlsProxyTiming({
-    this.ready = const Duration(seconds: 25),
+    this.ready = const Duration(seconds: 40),
     this.answer = const Duration(seconds: 20),
     this.stall = const Duration(seconds: 8),
+    this.stuck = const Duration(seconds: 10),
+    this.stuckBytes = 500 * 1000,
+    this.startSegments = 5,
     this.giveUp = const Duration(seconds: 60),
     this.healthy = const Duration(seconds: 60),
     this.retry = const Duration(seconds: 1),
@@ -355,6 +358,16 @@ class HlsProxyTiming {
 
   /// How long a stream may go silent before its connection is replaced.
   final Duration stall;
+
+  /// How long ffmpeg may produce nothing although it has been given at least
+  /// [stuckBytes]. The hardware encoder of a Fire tablet hangs now and then when
+  /// it is started, and works when it is started again.
+  final Duration stuck;
+  final int stuckBytes;
+
+  /// How many segments there have to be before the receiver is told to start.
+  /// They are the reserve it lives on: it plays as fast as new ones arrive.
+  final int startSegments;
 
   /// How long to keep going without producing any new video.
   final Duration giveUp;
@@ -381,13 +394,17 @@ class _ProxySession {
         _gate = gate,
         _timing = timing;
 
-  // HLS shape. A deliberately SHORT window: 2s segments × 5 = ~10s. The
-  // "Stream TV" receiver over-buffers and renders audio far behind video (a
-  // constant ~30s offset, larger than our old 24s window). Bounding the window
-  // to ~10s caps the worst-case A/V offset and keeps the receiver near the live
-  // edge. Requires the 2s GOP that the transcode path produces (-g 60 @ 30fps).
+  // HLS shape, for the player that Google's receiver has used since 2026
+  // (Shaka). It stays as far behind the live edge as HOLD-BACK says. Without
+  // that tag it takes three segments, or fewer if there are not that many when
+  // it starts. An older TV cannot keep up with a reserve of a few seconds: it
+  // plays for half a second, runs dry, and gives up after some repetitions.
+  //
+  // The player before that one needed the opposite. It put the sound far behind
+  // the picture unless the list was cut to about 10s.
   static const _segmentSeconds = 2;
-  static const _listSize = 5;
+  static const _listSize = 12;
+  static const _holdBackSeconds = 10;
 
   static const _maxFfmpegRestarts = 3;
 
@@ -423,6 +440,9 @@ class _ProxySession {
   int _ffmpegRestarts = 0;
 
   Timer? _outputCheck;
+
+  /// What ffmpeg has been given since it last produced something.
+  int _bytesSinceOutput = 0;
 
   /// Whether the stream could be served. Completes when that is decided.
   Future<bool> get ready => _ready.future;
@@ -546,7 +566,9 @@ class _ProxySession {
     final playlist = File('${dir.path}/live.m3u8');
     final sinceNewVideo = Stopwatch()..start();
     var last = '';
-    _outputCheck = Timer.periodic(_timing.giveUp ~/ 10, (_) async {
+    final interval =
+        (_timing.stuck < _timing.giveUp ? _timing.stuck : _timing.giveUp) ~/ 10;
+    _outputCheck = Timer.periodic(interval, (_) async {
       try {
         final segments = _segmentRefPattern
             .allMatches(await playlist.readAsString())
@@ -555,12 +577,20 @@ class _ProxySession {
         if (segments != last) {
           last = segments;
           sinceNewVideo.reset();
+          _bytesSinceOutput = 0;
         }
       } catch (_) {
         // Not there yet, or being written.
       }
       if (sinceNewVideo.elapsed >= _timing.giveUp) {
         await _fail('no new video for ${_timing.giveUp.inSeconds}s');
+      } else if (sinceNewVideo.elapsed >= _timing.stuck &&
+          _ffmpegAge.elapsed >= _timing.stuck &&
+          _bytesSinceOutput >= _timing.stuckBytes) {
+        AppLogger.warning('HLS proxy: ffmpeg is stuck');
+        _bytesSinceOutput = 0;
+        // Its exit handler starts another one.
+        _ffmpeg?.kill(ProcessSignal.sigkill);
       }
     });
   }
@@ -611,7 +641,8 @@ class _ProxySession {
             'delete_segments+omit_endlist+independent_segments+program_date_time',
         '-hls_segment_type', 'mpegts',
         '-hls_allow_cache', '0',
-        '-hls_delete_threshold', '1',
+        // Keep a few more than the list shows, for a receiver that is late.
+        '-hls_delete_threshold', '4',
         '-hls_segment_filename', 'seg_%d.ts',
         'live.m3u8',
       ];
@@ -728,6 +759,7 @@ class _ProxySession {
         var receivedAny = false;
         await ffmpeg.stdin.addStream(_untilBroken(response).map((data) {
           receivedAny = true;
+          _bytesSinceOutput += data.length;
           return data;
         }));
         if (_isClosed) return;
@@ -774,7 +806,8 @@ class _ProxySession {
       try {
         if (await manifest.exists()) {
           final text = await manifest.readAsString();
-          if (_segmentRefPattern.allMatches(text).length >= 2) {
+          if (_segmentRefPattern.allMatches(text).length >=
+              _timing.startSegments) {
             return !_isClosed;
           }
         }
@@ -835,6 +868,14 @@ class _ProxySession {
     }
   }
 
+  /// ffmpeg writes this tag only for low latency streams.
+  static Uint8List _withHoldBack(Uint8List playlist) => utf8.encode(
+        utf8.decode(playlist).replaceFirst(
+              '#EXTM3U',
+              '#EXTM3U\n#EXT-X-SERVER-CONTROL:HOLD-BACK=$_holdBackSeconds.0',
+            ),
+      );
+
   Future<void> _serveFile(
     HttpRequest request,
     String name,
@@ -859,6 +900,7 @@ class _ProxySession {
         return;
       }
       bytes = await file.readAsBytes();
+      if (name == 'live.m3u8') bytes = _withHoldBack(bytes);
     } catch (_) {
       try {
         request.response
