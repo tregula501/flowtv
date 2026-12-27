@@ -1553,24 +1553,46 @@ void main() {
     testGuide('are placeholders until the guide has been read', (tester) async {
       final repository = FakeEpgRepository(_programs)..gate = Completer();
       final container = await _pump(tester, repository: repository);
+      final semantics = tester.ensureSemantics();
+      await tester.pump();
       expect(find.byType(GridBlock), findsNothing);
-      final rows = _countOf<GridRow>();
-      expect(find.byType(ShimmerBox, skipOffstage: false),
-          findsNWidgets(3 * rows));
-      final box = tester.getRect(find.byType(ShimmerBox).first);
-      expect(box.left, 188);
-      expect(box.height, 64);
+      expect(find.byType(ShimmerBox), findsNothing);
+      // An hour each, all the way to the right.
+      final boxes = find.descendant(
+          of: _row(_espn), matching: find.byType(DecoratedBox));
+      Iterable<Rect> places() => [
+            for (final box in boxes.evaluate())
+              if (tester.getRect(find.byWidget(box.widget))
+                  case final place when place.width > 200)
+                place,
+          ];
+      final before = places();
+      expect(before.first.left, lessThanOrEqualTo(188));
+      expect(before.last.right, greaterThanOrEqualTo(1000));
+      expect(before.first.width, 258);
+      expect(before.first.height, 62);
       expect(find.text('ESPN'), findsOneWidget);
+      // They go sideways with the header.
+      final label = tester.getTopLeft(find.text('9:00 PM')).dx;
+      _timePosition(tester).jumpTo(_timePosition(tester).pixels + 30);
+      await tester.pump();
+      expect(tester.getTopLeft(find.text('9:00 PM')).dx, label - 30);
+      expect(places().first.left, before.first.left - 30);
       // There is nothing to open, and nothing breaks.
-      _timePosition(tester).jumpTo(_timePosition(tester).pixels + 300);
-      await tester.tapAt(box.center);
+      expect(
+        find.semantics.byPredicate((node) =>
+            node.label.isNotEmpty && node.flagsCollection.isButton),
+        // The toolbar as well.
+        findsExactly(_countOf<GridStation>() + 1),
+      );
+      await tester.tapAt(tester.getCenter(_row(_news)));
       await _settle(tester);
       expect(_watched(container), isEmpty);
+      semantics.dispose();
 
       repository.gate!.complete();
       await tester.pump();
       await tester.pump();
-      expect(find.byType(ShimmerBox), findsNothing);
       expect(find.byType(GridBlock), findsWidgets);
     });
 

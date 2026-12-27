@@ -3,10 +3,10 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/themes/flow_colors.dart';
 import '../../../core/utils/pointers.dart';
 import '../../../domain/entities/guide.dart';
 import '../../providers/today_provider.dart';
-import '../common/skeleton.dart';
 import 'grid_program.dart';
 import 'grid_station.dart';
 import 'grid_strip.dart';
@@ -194,15 +194,14 @@ class _GridRowState extends ConsumerState<GridRow> with GridHours {
   @override
   Widget build(BuildContext context) {
     final (over, isNextOn) = ref.watch(nowProvider.select(_progressAt));
-    final programs = _buildPrograms(over, isNextOn);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SizedBox(width: table.metrics.stationWidth, child: _buildStation()),
         Expanded(
-          child: widget.entries == null
+          child: _buildStrip(widget.entries == null
               ? _buildPlaceholders()
-              : _buildStrip(programs),
+              : _buildPrograms(over, isNextOn)),
         ),
       ],
     );
@@ -247,21 +246,30 @@ class _GridRowState extends ConsumerState<GridRow> with GridHours {
         ),
       );
 
-  /// An empty row would say that the station has nothing.
-  Widget _buildPlaceholders() {
-    final step = (shift * 4).round();
-    return Row(
-      children: [
-        for (final flex in [2 + step, 5 - step, 3])
-          Expanded(
-            flex: flex,
-            child: const ShimmerBox(
-              height: double.infinity,
-              margin: EdgeInsets.all(2),
+  /// An empty row would say that the station has nothing. They look like programs,
+  /// so that only the texts are missing.
+  List<Widget> _buildPlaceholders() {
+    final colors = FlowColors.of(context);
+    final metrics = table.metrics;
+    final (:from, :to) = hoursToBuild();
+    return [
+      for (var hour = from;
+          hour.isBefore(to);
+          hour = hour.add(const Duration(hours: 1)))
+        GridSlot(
+          key: ValueKey(hour),
+          left: metrics.xOf(hour),
+          width: metrics.hourWidth,
+          child: Container(
+            margin: const EdgeInsets.all(1),
+            decoration: BoxDecoration(
+              color: colors.card,
+              border: Border.all(color: colors.cardBorder),
+              borderRadius: BorderRadius.circular(8),
             ),
           ),
-      ],
-    );
+        ),
+    ];
   }
 
   void _onMouse(PointerEvent? event) {
