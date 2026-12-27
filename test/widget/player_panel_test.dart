@@ -904,18 +904,39 @@ void main() {
       expect(player.volume, closeTo(50, 1));
       expect(shown().value, closeTo(0.5, 0.01));
 
-      final drag = await tester.startGesture(slider.center);
-      for (var i = 0; i < 12; i++) {
-        await drag.moveBy(const Offset(-10, 0));
+      Future<void> drag() async {
+        final finger = await tester.startGesture(slider.center);
+        for (var i = 0; i < 12; i++) {
+          await finger.moveBy(const Offset(-10, 0));
+        }
+        await finger.up();
       }
-      await drag.up();
-      await app.wait(100);
-      expect(player.volume, 0);
-      expect(find.byIcon(Icons.volume_off), findsOneWidget);
-      await app.tap(find.byTooltip('Unmute'));
-      expect(player.volume, closeTo(50, 1));
-      expect(shown().value, closeTo(0.5, 0.01));
-      expect(find.byIcon(Icons.volume_off), findsNothing);
+
+      Future<void> pressKeys() async {
+        tester
+            .widget<FocusableActionDetector>(find.descendant(
+              of: find.byType(Slider),
+              matching: find.byType(FocusableActionDetector),
+            ))
+            .focusNode!
+            .requestFocus();
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 200));
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        }
+      }
+
+      for (final silence in [drag, pressKeys]) {
+        await app.wait(1500);
+        await silence();
+        await app.wait(100);
+        expect(player.volume, 0);
+        expect(find.byIcon(Icons.volume_off), findsOneWidget);
+        await app.tap(find.byTooltip('Unmute'));
+        expect(player.volume, closeTo(50, 1));
+        expect(shown().value, closeTo(0.5, 0.01));
+        expect(find.byIcon(Icons.volume_off), findsNothing);
+      }
     });
 
     for (final (name, theme) in [

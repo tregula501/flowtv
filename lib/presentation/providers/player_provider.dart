@@ -289,8 +289,13 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
   Timer? _errorGraceTimer;
   static const _errorGrace = Duration(seconds: 3);
 
-  // The volume to come back to from silence.
+  // The volume to come back to from silence, and the one before it.
   double _keptVolume = 1.0;
+  double _volumeBefore = 1.0;
+  DateTime? _keptAt;
+
+  // There is next to nothing to hear below this.
+  static const _minKeptVolume = 0.1;
 
   // Stream subscriptions for cleanup
   final List<StreamSubscription> _subscriptions = [];
@@ -999,6 +1004,8 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
 
   /// Set volume (0.0 to 1.0)
   Future<void> setVolume(double volume) async {
+    // The steps of the slider do not end at exactly zero.
+    if (volume < 0.01) volume = 0;
     // The player answers late while a stream hangs. The slider must not.
     state = state.copyWith(volume: volume);
     await _player?.setVolume(volume * 100);
@@ -1007,8 +1014,16 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
   /// Come back to the current volume after silence and, on a PC, at the next
   /// start. For when the user has let go of the slider.
   Future<void> keepVolume() async {
-    if (state.volume == 0) return;
-    _keptVolume = state.volume;
+    // With the arrow keys that is after every step on the way to silence. All
+    // of them are one change.
+    final now = clock.now();
+    final last = _keptAt;
+    _keptAt = now;
+    if (last == null || now.difference(last) > const Duration(seconds: 1)) {
+      _volumeBefore = _keptVolume;
+    }
+    _keptVolume =
+        state.volume < _minKeptVolume ? _volumeBefore : state.volume;
     if (!_remembersVolume) return;
     try {
       final db = DatabaseService.instance;

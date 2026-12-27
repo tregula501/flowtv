@@ -1,3 +1,6 @@
+import 'dart:math';
+
+import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flowtv/presentation/providers/cast_provider.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
@@ -270,15 +273,29 @@ void main() {
         controller.toggleMute();
         expect(player.volume, volume * 100);
 
+        void expectBack() {
+          expect(state().isSilent, isTrue);
+          controller.toggleMute();
+          expect(player.volume, volume * 100);
+          expect(state().volume, volume);
+          expect(state().isSilent, isFalse);
+        }
+
         // Dragged to the end, over everything in between.
+        async.elapse(const Duration(seconds: 2));
         controller.setVolume(0.1);
         controller.setVolume(0);
         controller.keepVolume();
-        expect(state().isSilent, isTrue);
-        controller.toggleMute();
-        expect(player.volume, volume * 100);
-        expect(state().volume, volume);
-        expect(state().isSilent, isFalse);
+        expectBack();
+
+        // With the arrow keys, which let go of the slider after every step.
+        async.elapse(const Duration(seconds: 2));
+        for (var steps = (volume / 0.05).round(); steps > 0; steps--) {
+          controller.setVolume(max(0, state().volume - 0.05));
+          controller.keepVolume();
+          async.elapse(const Duration(milliseconds: 300));
+        }
+        expectBack();
       });
     }
   });
@@ -286,6 +303,7 @@ void main() {
   test('the volume is there again at the next start, but not silence',
       () async {
     final db = useTestDatabase();
+    var now = DateTime(2026);
     Future<double> stored() async =>
         (await db.select(db.appSettingsTable).getSingle()).volume;
     (PlayerControllerNotifier, FakePlayer, PlayerState Function()) start() {
@@ -302,15 +320,24 @@ void main() {
 
     final (controller, _, _) = start();
     await pumpEventQueue();
-    await controller.setVolume(0.4);
-    await controller.keepVolume();
+    Future<void> letGoAt(double volume) {
+      now = now.add(const Duration(seconds: 2));
+      return withClock(Clock.fixed(now), () async {
+        await controller.setVolume(volume);
+        await controller.keepVolume();
+      });
+    }
+
+    await letGoAt(0.4);
     expect(await stored(), 0.4);
     controller.toggleMute();
     await controller.keepVolume();
     controller.toggleMute();
-    await controller.setVolume(0);
-    await controller.keepVolume();
-    expect(await stored(), 0.4);
+    // Close to the end there is nothing to hear either.
+    for (final silence in [0.0, 0.004, 0.03]) {
+      await letGoAt(silence);
+      expect(await stored(), 0.4);
+    }
 
     final (_, player, state) = start();
     await pumpEventQueue();
