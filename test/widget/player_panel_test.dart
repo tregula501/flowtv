@@ -708,6 +708,26 @@ void main() {
       expect(app.opened, isEmpty);
     });
 
+    testWidgets('a line runs until the TV plays, and the button stays in place',
+        (tester) async {
+      final app = await pumpPanel(tester, isCasting: true);
+      final line = find.byType(LinearProgressIndicator);
+      Offset button() => tester.getTopLeft(find.text('Stop Casting'));
+      expect(line, findsNothing);
+      final place = button();
+
+      app.cast.setPreparing(true);
+      await app.wait();
+      expect(find.text('Loading...'), findsOneWidget);
+      expect(line, findsOneWidget);
+      expect(button(), place);
+
+      app.cast.setPreparing(false);
+      app.cast.fail(CastFailure.notPlaying);
+      await app.wait();
+      expect(line, findsNothing);
+    });
+
     testWidgets('a double tap does not go fullscreen', (tester) async {
       final app = await pumpPanel(tester, isCasting: true);
       final corner =

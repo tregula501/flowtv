@@ -36,6 +36,9 @@ class CastOverlay extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final failure = this.failure;
+    final isWaiting = failure == null &&
+        (playbackState == CastPlaybackState.loading ||
+            playbackState == CastPlaybackState.buffering);
 
     return Container(
       color: Colors.black,
@@ -74,7 +77,20 @@ class CastOverlay extends StatelessWidget {
                 ),
                 textAlign: TextAlign.center,
               ),
-              const SizedBox(height: 16),
+              // As high without the line, or the buttons would move.
+              SizedBox(
+                width: 160,
+                height: 16,
+                child: isWaiting
+                    ? const Center(
+                        child: LinearProgressIndicator(
+                          minHeight: 2,
+                          color: Colors.blue,
+                          backgroundColor: Colors.white24,
+                        ),
+                      )
+                    : null,
+              ),
               Wrap(
                 alignment: WrapAlignment.center,
                 spacing: 12,
