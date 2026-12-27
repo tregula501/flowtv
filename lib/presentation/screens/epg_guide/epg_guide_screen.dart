@@ -9,8 +9,8 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/themes/motion.dart';
 import '../../../data/datasources/local/drift/app_database.dart' show Channel, EpgProgram;
 import '../../providers/channel_provider.dart';
+import '../../providers/watch_controller.dart';
 import '../../providers/epg_provider.dart';
-import '../../providers/player_provider.dart';
 import '../../../core/extensions/datetime_extensions.dart';
 import '../../../core/extensions/epg_program_extensions.dart';
 import '../../widgets/common/entrance.dart';
@@ -614,8 +614,7 @@ class _EpgGuideScreenState extends ConsumerState<EpgGuideScreen> {
             ElevatedButton(
               onPressed: () {
                 Navigator.pop(context);
-                ref.read(currentChannelProvider.notifier).select(channel);
-                ref.read(playerControllerProvider.notifier).playChannel(channel);
+                ref.read(watchControllerProvider).watch(channel);
               },
               child: Text(l10n.watchNow),
             ),

@@ -11,9 +11,10 @@ import '../../../data/datasources/local/drift/app_database.dart'
     show Channel, Playlist;
 import '../../providers/playlist_provider.dart';
 import '../../providers/channel_provider.dart';
+import '../../providers/watch_controller.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/cast_provider.dart';
-import '../../../domain/services/cast_types.dart';
+import '../../widgets/buffering_indicator.dart';
 import '../../widgets/add_playlist_dialog.dart';
 import '../../widgets/cast_device_sheet.dart';
 import '../../widgets/cast_overlay.dart';
@@ -484,9 +485,7 @@ class _MobileChannelList extends ConsumerWidget {
   }
 
   void _playChannel(BuildContext context, WidgetRef ref, Channel channel) {
-    ref.read(currentChannelProvider.notifier).select(channel);
-    ref.read(playerControllerProvider.notifier).playChannel(channel);
-    ref.read(channelManagerProvider).markAsWatched(channel.id);
+    ref.read(watchControllerProvider).watch(channel);
   }
 }
 
@@ -566,11 +565,11 @@ class _MobileChannelTile extends ConsumerWidget {
                 title: Text(l10n.castToDeviceAction),
                 onTap: () {
                   Navigator.pop(context);
-                  // Start playing the channel first, then show cast sheet
-                  ref.read(currentChannelProvider.notifier).select(channel);
-                  ref.read(playerControllerProvider.notifier).playChannel(channel);
-                  ref.read(channelManagerProvider).markAsWatched(channel.id);
-                  showCastSheet(context, ref, channel);
+                  ref.read(watchControllerProvider).watch(channel);
+                  // Already on the TV if one is connected.
+                  if (!castState.isConnected) {
+                    showCastSheet(context, ref, channel);
+                  }
                 },
               ),
             // Channel info
@@ -718,9 +717,7 @@ class _MobilePlayerScreenState extends ConsumerState<_MobilePlayerScreen> {
     final nextChannel = channels[nextIndex];
 
     // Play the new channel
-    ref.read(currentChannelProvider.notifier).select(nextChannel);
-    ref.read(playerControllerProvider.notifier).playChannel(nextChannel);
-    ref.read(channelManagerProvider).markAsWatched(nextChannel.id);
+    ref.read(watchControllerProvider).watch(nextChannel);
 
     // Show the overlay
     _showSwitchOverlay(nextChannel);
@@ -761,8 +758,8 @@ class _MobilePlayerScreenState extends ConsumerState<_MobilePlayerScreen> {
 
     // While casting, the overlay is the whole UI — never auto-hide the top
     // bar (it holds the back and cast buttons).
-    final isCasting = ref.watch(castControllerProvider.select(
-        (s) => s.isConnected && s.playbackState != CastPlaybackState.idle,),);
+    final isCasting =
+        ref.watch(castControllerProvider.select((s) => s.isCasting));
     // While the stream isn't delivering (spinner or error showing), keep the
     // controls pinned so the back button is always visible — a user staring
     // at a stalled stream shouldn't need to know that tapping reveals it.
@@ -850,7 +847,7 @@ class _MobilePlayerScreenState extends ConsumerState<_MobilePlayerScreen> {
                 if (isPrebuffering || isReconnecting || isBuffering) {
                   status = Center(
                     key: const ValueKey('buffering'),
-                    child: CircularProgressIndicator(
+                    child: BufferingIndicator(
                       color: isReconnecting ? Colors.orange : Colors.white,
                     ),
                   );
@@ -963,12 +960,12 @@ class _MobilePlayerScreenState extends ConsumerState<_MobilePlayerScreen> {
             Positioned.fill(
               child: Consumer(
                 builder: (context, ref, _) {
-                  final isConnected = ref.watch(
-                      castControllerProvider.select((s) => s.isConnected),);
+                  final isCasting = ref.watch(
+                      castControllerProvider.select((s) => s.isCasting),);
                   final playbackState = ref.watch(
                       castControllerProvider.select((s) => s.playbackState),);
-                  final isCasting = isConnected &&
-                      playbackState != CastPlaybackState.idle;
+                  final failure = ref.watch(
+                      castControllerProvider.select((s) => s.failure),);
 
                   final deviceName = ref.watch(castControllerProvider
                       .select((s) => s.connectedDevice?.name),);
@@ -978,18 +975,10 @@ class _MobilePlayerScreenState extends ConsumerState<_MobilePlayerScreen> {
                     key: const ValueKey('cast'),
                     deviceName: deviceName ?? '',
                     playbackState: playbackState,
-                    onStop: () async {
-                      await ref
-                          .read(castControllerProvider.notifier)
-                          .disconnect();
-                      // Resume local playback where the cast left off. Brief
-                      // delay lets the IPTV server release the proxy's
-                      // connection slot before we reopen the stream locally.
-                      await Future.delayed(const Duration(seconds: 2));
-                      await ref
-                          .read(playerControllerProvider.notifier)
-                          .playChannel(channel);
-                    },
+                    failure: failure,
+                    onRetry: () =>
+                        ref.read(watchControllerProvider).watch(channel),
+                    onStop: () => ref.read(watchControllerProvider).bringBack(),
                   );
 
                   // IgnorePointer when not casting — this layer sits above
@@ -1097,9 +1086,8 @@ class _MobilePlayerScreenState extends ConsumerState<_MobilePlayerScreen> {
                     // Local-player controls are meaningless while casting —
                     // play/pause here would reopen the stream locally and
                     // steal the IPTV connection slot from the cast proxy.
-                    final isCasting = ref.watch(castControllerProvider.select(
-                        (s) => s.isConnected &&
-                            s.playbackState != CastPlaybackState.idle,),);
+                    final isCasting = ref.watch(
+                        castControllerProvider.select((s) => s.isCasting),);
                     if (isCasting) return const SizedBox.shrink();
 
                     final isPlaying = ref.watch(playerControllerProvider.select((s) => s.isActive));

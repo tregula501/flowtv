@@ -51,6 +51,9 @@ class CastService implements ICastService {
   Future<bool> castMedia(CastMediaInfo media) async => false;
 
   @override
+  Future<void> releaseStream() async {}
+
+  @override
   Future<void> play() async {}
 
   @override

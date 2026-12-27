@@ -4,7 +4,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 
 import '../../data/datasources/local/drift/app_database.dart' show Channel;
 import '../providers/channel_provider.dart';
-import '../providers/player_provider.dart';
+import '../providers/watch_controller.dart';
 import '../../l10n/app_localizations.dart';
 import '../../core/themes/motion.dart';
 import 'channel_letter_avatar.dart';
@@ -59,9 +59,7 @@ class ChannelGrid extends ConsumerWidget {
           channel: channel,
           isPlaying: isPlaying,
           onTap: () {
-            ref.read(currentChannelProvider.notifier).select(channel);
-            ref.read(playerControllerProvider.notifier).playChannel(channel);
-            ref.read(channelManagerProvider).markAsWatched(channel.id);
+            ref.read(watchControllerProvider).watch(channel);
           },
           onFavoriteToggle: () {
             ref.read(channelManagerProvider).toggleFavorite(channel.id);

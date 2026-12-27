@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:clock/clock.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 // ignore: implementation_imports
@@ -15,6 +16,8 @@ import '../../core/utils/mpv_buffer_config.dart';
 import '../../core/models/buffer_size.dart';
 export '../../core/models/buffer_size.dart';
 
+import '../../domain/services/connection_gate.dart';
+import 'cast_provider.dart';
 import 'channel_provider.dart';
 import 'player/playback_progress.dart';
 import 'player/prebuffer_controller.dart';
@@ -109,6 +112,8 @@ class PlayerState {
   final bool isBuffering;
   final bool isPrebuffering; // Waiting for initial buffer to fill
   final bool isReconnecting; // Auto-retry in progress
+  final bool isOpening; // A channel was chosen and is about to be opened
+  final bool isWaitingForConnection; // The provider has none to spare
   final bool isFullscreen; // OS fullscreen (covers entire monitor)
   final bool isPiPMode; // Picture-in-Picture mode (small always-on-top window)
   final double volume;
@@ -131,13 +136,15 @@ class PlayerState {
 
   /// Whether playback is wanted, even if a reconnect is still under way. Play
   /// buttons show "pause" for this.
-  bool get isActive => isPlaying || isReconnecting;
+  bool get isActive => isPlaying || isReconnecting || isOpening;
 
   const PlayerState({
     this.isPlaying = false,
     this.isBuffering = false,
     this.isPrebuffering = false,
     this.isReconnecting = false,
+    this.isOpening = false,
+    this.isWaitingForConnection = false,
     this.isFullscreen = false,
     this.isPiPMode = false,
     this.volume = 1.0,
@@ -164,6 +171,8 @@ class PlayerState {
     bool? isBuffering,
     bool? isPrebuffering,
     bool? isReconnecting,
+    bool? isOpening,
+    bool? isWaitingForConnection,
     bool? isFullscreen,
     bool? isPiPMode,
     double? volume,
@@ -190,6 +199,9 @@ class PlayerState {
       isBuffering: isBuffering ?? this.isBuffering,
       isPrebuffering: isPrebuffering ?? this.isPrebuffering,
       isReconnecting: isReconnecting ?? this.isReconnecting,
+      isOpening: isOpening ?? this.isOpening,
+      isWaitingForConnection:
+          isWaitingForConnection ?? this.isWaitingForConnection,
       isFullscreen: isFullscreen ?? this.isFullscreen,
       isPiPMode: isPiPMode ?? this.isPiPMode,
       volume: volume ?? this.volume,
@@ -311,6 +323,7 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     };
     _retry.hasPlaybackStarted = () => _progress.started;
     _retry.mediaFor = _mediaFor;
+    _retry.waitForConnection = _waitForConnection;
     _retry.attemptTimeout = () =>
         const Duration(seconds: 8) +
         Duration(seconds: _currentBufferSize.durationSeconds);
@@ -393,6 +406,10 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
   /// How far the current film has got. Zero for live channels.
   Duration get filmPosition => _filmPosition;
   Duration _filmPosition = Duration.zero;
+
+  /// When [stop] last gave up the connection to the provider.
+  DateTime? get releasedAt => _releasedAt;
+  DateTime? _releasedAt;
 
   /// Whether the current channel is playing or on its way to, rather than
   /// paused by the user.
@@ -644,6 +661,9 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     _reopenOnPlay = false;
     _isPaused = false;
     _progress.reset();
+    if (state.isOpening || state.isWaitingForConnection) {
+      state = state.copyWith(isOpening: false, isWaitingForConnection: false);
+    }
     return ++_session;
   }
 
@@ -657,6 +677,7 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     _filmPosition = startAt;
     _isPaused = true;
     _reopenOnPlay = true;
+    state = state.copyWith(isBuffering: false);
   }
 
   /// Apply MPV-specific buffer settings via shared utility
@@ -685,6 +706,7 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     Duration startAt = Duration.zero,
   }) async {
     if (_currentChannel?.id != channel.id) _filmPosition = startAt;
+    final hasStream = _currentChannel != null;
     final session = _beginSession();
     try {
       // Cancel any existing prebuffer and retry
@@ -698,6 +720,7 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
       state = state.copyWith(
         clearError: true,
         isBuffering: true,
+        isOpening: true,
         isPrebuffering: false,
         isReconnecting: false,
         bufferedDuration: Duration.zero,
@@ -718,6 +741,15 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
       await _applyBufferSettings();
       if (session != _session) return;
 
+      // Not left to the player: the provider would count both streams.
+      if (hasStream) await _closeStream();
+      if (session != _session) return;
+      // A TV that has gone away may still be served, and that takes one of the
+      // provider's connections.
+      await ref.read(castControllerProvider.notifier).releaseStream();
+      if (session != _session) return;
+      if (!await _waitForConnection(channel, () => session != _session)) return;
+
       AppLogger.info('Opening media stream...');
 
       // Always open with play=true — MPV's cache-pause-initial and
@@ -727,7 +759,9 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
       if (_player == null) return;
       // Armed BEFORE open: on a silent server this await never returns.
       _armOpenStallWatchdog();
-      await _player!.open(_mediaFor(channel), play: true);
+      final opened = _player!.open(_mediaFor(channel), play: true);
+      state = state.copyWith(isOpening: false);
+      await opened;
 
       if (session != _session) return;
 
@@ -743,11 +777,39 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
       _prebuffer.cancelPrebuffering();
       state = state.copyWith(
         isBuffering: false,
+        isOpening: false,
         isPrebuffering: false,
         bufferedDuration: Duration.zero,
         error: e.toString(),
       );
     }
+  }
+
+  Future<void> _closeStream() async {
+    try {
+      // A server that hangs must not hold up the next channel.
+      await _player?.stop().timeout(const Duration(seconds: 3));
+    } catch (e) {
+      AppLogger.warning('Could not close the previous stream: $e');
+    }
+  }
+
+  /// Wait until the provider can take another connection. Returns false if
+  /// [channel] should not be opened any more.
+  Future<bool> _waitForConnection(
+    Channel channel,
+    bool Function() isCancelled,
+  ) async {
+    await ref.read(connectionGateProvider).wait(
+      channel.streamUrl,
+      isCancelled: () => _isDisposed || isCancelled(),
+      onBusy: () => state = state.copyWith(isWaitingForConnection: true),
+    );
+    if (_isDisposed || isCancelled()) return false;
+    if (state.isWaitingForConnection) {
+      state = state.copyWith(isWaitingForConnection: false);
+    }
+    return true;
   }
 
   /// Arm (or re-arm) the open-stall watchdog. If the stream hasn't reached
@@ -864,7 +926,8 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
   Future<void> playPause() async {
     // The player reports "playing" even when nothing is loaded.
     final isLoaded = _currentChannel != null && !_reopenOnPlay;
-    final isPlaying = isLoaded && (_player?.state.playing ?? false);
+    final isPlaying =
+        isLoaded && ((_player?.state.playing ?? false) || state.isOpening);
     await (isPlaying || _retry.isActive ? pause() : play());
   }
 
@@ -887,6 +950,12 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
 
   /// Pause
   Future<void> pause() async {
+    final channel = _currentChannel;
+    if (state.isOpening && channel != null) {
+      // Nothing is open yet that could be paused.
+      holdChannel(channel, startAt: _filmPosition);
+      return;
+    }
     // A paused stream makes no progress. That does not mean it is dead.
     _openStallTimer?.cancel();
     _errorGraceTimer?.cancel();
@@ -909,6 +978,7 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     state = state.copyWith(isPrebuffering: false, bufferedDuration: Duration.zero);
     _retry.cancelRetry(_updateState);
     _filmPosition = Duration.zero;
+    if (_currentChannel != null) _releasedAt = clock.now();
     _currentChannel = null;
 
     // Disable mpv's auto-reconnect before stopping to ensure the HTTP
