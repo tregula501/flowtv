@@ -36,7 +36,7 @@ DateTime _hourOf(DateTime time) =>
 
 /// Goes up when the TV guide has changed. A download stores it in many portions
 /// one after the other, so this waits for the last one.
-class _GuideChanges extends Notifier<int> {
+class GuideChangesNotifier extends Notifier<int> {
   static const _quiet = Duration(seconds: 2);
 
   @override
@@ -57,8 +57,8 @@ class _GuideChanges extends Notifier<int> {
   }
 }
 
-final _guideChangesProvider =
-    NotifierProvider<_GuideChanges, int>(_GuideChanges.new);
+final guideChangesProvider =
+    NotifierProvider<GuideChangesNotifier, int>(GuideChangesNotifier.new);
 
 /// Read something from the TV guide for the current hour, again each time the
 /// guide changes. The app works without a guide as well, so this gives [empty]
@@ -70,7 +70,7 @@ Future<({DateTime hour, T programs})> _readGuide<T>(
 }) async {
   final hour = ref.watch(nowProvider.select(_hourOf));
   try {
-    ref.watch(_guideChangesProvider);
+    ref.watch(guideChangesProvider);
     return (hour: hour, programs: await read(hour));
   } catch (e) {
     AppLogger.warning('Could not read the TV guide: $e');
