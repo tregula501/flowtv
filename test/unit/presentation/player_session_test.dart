@@ -203,6 +203,51 @@ void main() {
     });
   });
 
+  test('refresh answers at once, also on a server that hangs', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      expect(state().isBuffering, isFalse);
+      player.hangsOnStop = true;
+      controller.refreshChannel(a);
+      expect(state().isBuffering, isTrue);
+      expect(state().isActive, isTrue);
+      async.elapse(const Duration(milliseconds: 2900));
+      expect(player.opened, ['1']);
+      async.elapse(const Duration(milliseconds: 200));
+      expect(player.opened, ['1', '1']);
+    });
+  });
+
+  test('knows whether there was a picture', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(milliseconds: 400));
+      expect(state().hasNoPicture, isTrue);
+      async.elapse(const Duration(seconds: 1));
+      expect(state().hasNoPicture, isFalse);
+
+      player.freeze();
+      expect(state().isBuffering, isTrue);
+      expect(state().hasNoPicture, isFalse, reason: 'only a stall');
+
+      player.alive.clear();
+      player.drop();
+      async.elapse(const Duration(milliseconds: 100));
+      expect(state().hasNoPicture, isTrue);
+      expect(state().hadPicture, isTrue);
+      async.elapse(const Duration(minutes: 2));
+      expect(state().error, isNotNull);
+      expect(state().hadPicture, isTrue);
+
+      controller.playChannel(b);
+      expect(state().hadPicture, isFalse);
+      async.elapse(const Duration(seconds: 6));
+      expect(state().error, isNotNull);
+      expect(state().hadPicture, isFalse);
+    });
+  });
+
   test('closing the player right after pressing refresh stays closed', () {
     run((async, controller, player, state) {
       controller.playChannel(a);

@@ -6,6 +6,7 @@ import 'package:flowtv/presentation/providers/channel_panel_provider.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/screens/player/fullscreen_player_screen.dart';
+import 'package:flowtv/presentation/screens/player/player_screen.dart';
 import 'package:flowtv/presentation/widgets/today/channel_panel.dart';
 import 'package:flowtv/presentation/widgets/today/event_tile.dart';
 import 'package:flowtv/presentation/widgets/video_player_controls.dart';
@@ -180,6 +181,30 @@ void main() {
       await finish(tester, controller);
     });
 
+    testWidgets('is on the message when the feed does not play',
+        (tester) async {
+      final controller =
+          await pumpFullscreen(tester, current: raiders.feeds.first.channel);
+      final onMessage = find.descendant(
+        of: find.byType(PlayerStatus),
+        matching: find.text('Try another feed'),
+      );
+      (controller.player as FakePlayer).alive.clear();
+      controller.playChannel(raiders.feeds.first.channel);
+      await wait(tester, 6000);
+      expect(find.text('Retry').hitTestable(), findsOneWidget);
+      await tester.tap(onMessage);
+      await wait(tester, 500);
+      expect(container.read(currentChannelProvider)?.id, 101);
+
+      container.read(currentChannelProvider.notifier).select(channel);
+      controller.playChannel(channel);
+      await wait(tester, 6000);
+      expect(find.text('Retry').hitTestable(), findsOneWidget);
+      expect(onMessage, findsNothing);
+      await finish(tester, controller);
+    });
+
     testWidgets('is only there if there is one', (tester) async {
       await pumpFullscreen(tester, current: broncos.feeds.first.channel);
       expect(button, findsNothing);
@@ -239,6 +264,21 @@ void main() {
         );
       });
     }
+  });
+
+  testWidgets('reloading shows at once that it loads, with nothing over the '
+      'buttons', (tester) async {
+    final controller = await pumpFullscreen(tester);
+    await play(tester, controller);
+    await wait(tester, 500);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    await tester.tap(find.byTooltip('Refresh Stream'));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await wait(tester, 500);
+    expect((controller.player as FakePlayer).opened, ['1', '1']);
+    expect(find.byType(SnackBar), findsNothing);
+    await finish(tester, controller);
   });
 
   testWidgets('the hint about the ESC key can be read, and is only there while '

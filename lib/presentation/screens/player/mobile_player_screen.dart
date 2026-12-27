@@ -453,7 +453,7 @@ class _BottomBar extends ConsumerWidget {
     final local = [
       if (!isCasting) ...const [
         PlayPauseButton(),
-        RefreshButton(isSilent: true),
+        RefreshButton(),
         MuteButton(),
       ],
     ];

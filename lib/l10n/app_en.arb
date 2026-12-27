@@ -174,12 +174,6 @@
   "playbackSpeedSection": "PLAYBACK SPEED",
   "bufferSizeSection": "BUFFER SIZE",
   "refreshStream": "Refresh Stream",
-  "refreshingChannel": "Refreshing {name}...",
-  "@refreshingChannel": {
-    "placeholders": {
-      "name": {"type": "String"}
-    }
-  },
   "stoppedRecordingChannel": "Stopped recording {name}",
   "@stoppedRecordingChannel": {
     "placeholders": {
@@ -247,6 +241,7 @@
   "castPaused": "Paused",
   "castStopped": "Stopped",
   "channelUnavailable": "This channel is not sending anything right now.",
+  "connectionLost": "The connection was lost.",
   "castNotPlaying": "The TV is not playing this channel.",
   "castNoConnection": "All connections of your provider are in use. Stop watching on another device, then try again.",
   "castStoppedOnTv": "Playback was stopped on the TV.",

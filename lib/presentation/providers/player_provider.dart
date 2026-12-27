@@ -114,6 +114,7 @@ class PlayerState {
   final bool isReconnecting; // Auto-retry in progress
   final bool isOpening; // A channel was chosen and is about to be opened
   final bool isWaitingForConnection; // The provider has none to spare
+  final bool hadPicture; // The channel has shown something since it was opened
   final bool isFullscreen; // OS fullscreen (covers entire monitor)
   final bool isPiPMode; // Picture-in-Picture mode (small always-on-top window)
   final double volume;
@@ -138,6 +139,14 @@ class PlayerState {
   /// buttons show "pause" for this.
   bool get isActive => isPlaying || isReconnecting || isOpening;
 
+  /// Whether there is nothing to see yet, or no longer. A short stall in the
+  /// middle of a game does not count.
+  bool get hasNoPicture =>
+      isOpening ||
+      isReconnecting ||
+      error != null ||
+      (isBuffering && !hadPicture);
+
   const PlayerState({
     this.isPlaying = false,
     this.isBuffering = false,
@@ -145,6 +154,7 @@ class PlayerState {
     this.isReconnecting = false,
     this.isOpening = false,
     this.isWaitingForConnection = false,
+    this.hadPicture = false,
     this.isFullscreen = false,
     this.isPiPMode = false,
     this.volume = 1.0,
@@ -173,6 +183,7 @@ class PlayerState {
     bool? isReconnecting,
     bool? isOpening,
     bool? isWaitingForConnection,
+    bool? hadPicture,
     bool? isFullscreen,
     bool? isPiPMode,
     double? volume,
@@ -202,6 +213,7 @@ class PlayerState {
       isOpening: isOpening ?? this.isOpening,
       isWaitingForConnection:
           isWaitingForConnection ?? this.isWaitingForConnection,
+      hadPicture: hadPicture ?? this.hadPicture,
       isFullscreen: isFullscreen ?? this.isFullscreen,
       isPiPMode: isPiPMode ?? this.isPiPMode,
       volume: volume ?? this.volume,
@@ -498,7 +510,10 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
             position < state.duration) {
           _filmPosition = position;
         }
-        state = state.copyWith(position: position);
+        state = state.copyWith(
+          position: position,
+          hadPicture: state.hadPicture || _progress.started,
+        );
       }),
     );
 
@@ -721,6 +736,7 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
         clearError: true,
         isBuffering: true,
         isOpening: true,
+        hadPicture: false,
         isPrebuffering: false,
         isReconnecting: false,
         bufferedDuration: Duration.zero,
@@ -883,21 +899,9 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
   }
 
   /// Refresh/reload the current channel (useful for frozen streams)
-  Future<void> refreshChannel(Channel channel) async {
-    final session = _beginSession();
-    _retry.cancelRetry(_updateState);
-    try {
-      AppLogger.info('Refreshing channel: ${channel.name}');
-      await _player?.stop();
-      // Small delay before reopening
-      await Future.delayed(const Duration(milliseconds: 300));
-      if (session != _session) return;
-      await playChannel(channel);
-    } catch (e, stack) {
-      AppLogger.error('Failed to refresh channel', e, stack);
-      if (session != _session) return;
-      state = state.copyWith(error: e.toString());
-    }
+  Future<void> refreshChannel(Channel channel) {
+    AppLogger.info('Refreshing channel: ${channel.name}');
+    return playChannel(channel);
   }
 
   /// Set buffer size for streaming

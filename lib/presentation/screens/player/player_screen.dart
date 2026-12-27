@@ -215,12 +215,17 @@ class PlayerVideo extends ConsumerWidget {
 class PlayerStatus extends ConsumerWidget {
   const PlayerStatus({super.key});
 
+  /// Players that are narrower have the button for another feed next to the
+  /// video.
+  static const _minWidthForFeeds = 480.0;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
     final s = ref.watch(playerControllerProvider.select((s) => (
           isPrebuffering: s.isPrebuffering,
           isReconnecting: s.isReconnecting,
+          isWaitingForConnection: s.isWaitingForConnection,
           isBuffering: s.isBuffering,
           // Changes all the time, and is only shown here.
           buffered: s.isPrebuffering ? s.bufferedDuration : Duration.zero,
@@ -249,13 +254,12 @@ class PlayerStatus extends ConsumerWidget {
         key: const ValueKey('reconnect'),
         color: Colors.orange,
         title: l10n.reconnecting,
-        detail: l10n.retryAttempt(s.retryAttempt, s.maxRetries),
+        detail: s.isWaitingForConnection
+            ? l10n.waitingForConnection
+            : l10n.retryAttempt(s.retryAttempt, s.maxRetries),
       );
     } else if (s.isBuffering) {
-      status = const _Shrinking(
-        key: ValueKey('buffer'),
-        child: BufferingIndicator(),
-      );
+      status = const BufferingIndicator(key: ValueKey('buffer'));
     } else {
       status = const SizedBox.shrink(key: ValueKey('none'));
     }
@@ -273,7 +277,12 @@ class PlayerStatus extends ConsumerWidget {
         AnimatedSwitcher(
           duration: duration,
           child: hasFailed
-              ? const _ErrorCard(key: ValueKey('error'))
+              ? LayoutBuilder(
+                  key: const ValueKey('error'),
+                  builder: (context, constraints) => _ErrorCard(
+                    canChangeFeed: constraints.maxWidth >= _minWidthForFeeds,
+                  ),
+                )
               : const SizedBox.shrink(key: ValueKey('noerror')),
         ),
       ],
@@ -283,7 +292,7 @@ class PlayerStatus extends ConsumerWidget {
 
 /// Makes [child] smaller where the video is too low for it.
 class _Shrinking extends StatelessWidget {
-  const _Shrinking({super.key, required this.child});
+  const _Shrinking({required this.child});
 
   final Widget child;
 
@@ -342,6 +351,7 @@ class _StatusCard extends StatelessWidget {
             const SizedBox(height: 4),
             Text(
               detail,
+              textAlign: TextAlign.center,
               style: const TextStyle(color: Colors.white70, fontSize: 12),
             ),
             if (progress != null)
@@ -364,11 +374,23 @@ class _StatusCard extends StatelessWidget {
 /// Never shows the error itself: it may contain the address of the stream, and
 /// with it the login. The log has it, without them.
 class _ErrorCard extends ConsumerWidget {
-  const _ErrorCard({super.key});
+  const _ErrorCard({required this.canChangeFeed});
+
+  final bool canChangeFeed;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
+    final hadPicture =
+        ref.watch(playerControllerProvider.select((s) => s.hadPicture));
+    final hasMoreFeeds = ref.watch(
+      currentEventProvider.select((event) => (event?.feeds.length ?? 0) > 1),
+    );
+    final buttonStyle = ElevatedButton.styleFrom(
+      minimumSize: const Size(0, 40),
+      tapTargetSize: MaterialTapTargetSize.padded,
+      visualDensity: VisualDensity.standard,
+    );
     return Center(
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 12),
@@ -401,27 +423,38 @@ class _ErrorCard extends ConsumerWidget {
               ],
             ),
             const SizedBox(height: 4),
-            // Scrolls if the video is too low for all of it. The button below
+            // Scrolls if the video is too low for all of it. The buttons below
             // must not.
             Flexible(
               child: SingleChildScrollView(
                 primary: false,
                 child: Text(
-                  l10n.channelUnavailable,
+                  [
+                    if (hadPicture) l10n.connectionLost,
+                    l10n.channelUnavailable,
+                  ].join(' '),
                   style: const TextStyle(color: Colors.white70, fontSize: 13),
                   textAlign: TextAlign.center,
                 ),
               ),
             ),
             const SizedBox(height: 4),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                minimumSize: const Size(0, 40),
-                tapTargetSize: MaterialTapTargetSize.padded,
-                visualDensity: VisualDensity.standard,
-              ),
-              onPressed: () => _watchAgain(ref),
-              child: Text(l10n.retry),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              children: [
+                if (canChangeFeed && hasMoreFeeds)
+                  FilledButton(
+                    style: buttonStyle,
+                    onPressed: () => watchNextFeed(ref),
+                    child: Text(l10n.tryAnotherFeed),
+                  ),
+                ElevatedButton(
+                  style: buttonStyle,
+                  onPressed: () => _watchAgain(ref),
+                  child: Text(l10n.retry),
+                ),
+              ],
             ),
           ],
         ),

@@ -481,10 +481,7 @@ class _VolumeSlider extends ConsumerWidget {
 }
 
 class RefreshButton extends ConsumerWidget {
-  const RefreshButton({super.key, this.isSilent = false});
-
-  /// Without a message, which on a phone would cover the buttons.
-  final bool isSilent;
+  const RefreshButton({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -504,18 +501,9 @@ class RefreshButton extends ConsumerWidget {
       ),
       tooltip: l10n.refreshStream,
       // Stays enabled while buffering: a frozen stream is what it is for.
-      onPressed: () async {
-        final controller = ref.read(playerControllerProvider.notifier);
-        await controller.refreshChannel(currentChannel);
-        if (!isSilent && context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(l10n.refreshingChannel(currentChannel.name)),
-              duration: const Duration(seconds: 1),
-            ),
-          );
-        }
-      },
+      onPressed: () => ref
+          .read(playerControllerProvider.notifier)
+          .refreshChannel(currentChannel),
     );
   }
 }

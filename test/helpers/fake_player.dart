@@ -38,6 +38,9 @@ class FakePlayer extends Fake implements Player {
   /// How long an [alive] channel takes to show something.
   Duration startDelay = const Duration(milliseconds: 500);
 
+  /// Closing a stream never comes back.
+  bool hangsOnStop = false;
+
   /// How long tearing the player down takes.
   Duration disposeDelay = Duration.zero;
 
@@ -182,6 +185,7 @@ class FakePlayer extends Fake implements Player {
   Future<void> stop() async {
     _checkAlive();
     calls.add('stop');
+    if (hangsOnStop) await Completer<void>().future;
     _reset();
   }
 

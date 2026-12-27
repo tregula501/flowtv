@@ -374,6 +374,7 @@ class _PiPPlayerView extends ConsumerWidget {
                 controls: NoVideoControls,
               ),
             ),
+            const Positioned.fill(child: PlayerStatus()),
 
             // Minimal overlay with exit button
             Positioned(

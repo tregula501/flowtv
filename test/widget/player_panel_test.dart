@@ -414,9 +414,11 @@ void main() {
             PlayerState(isPrebuffering: true),
             PlayerState(isReconnecting: true, retryAttempt: 1),
             PlayerState(
-              error: 'The channel is not sending any data. '
-                  'It may be offline right now, or the address is wrong.',
+              isReconnecting: true,
+              retryAttempt: 1,
+              isWaitingForConnection: true,
             ),
+            PlayerState(error: 'Failed', hadPicture: true),
           ]) {
             app.player.show(state);
             await app.wait(300);
@@ -448,6 +450,49 @@ void main() {
         expect(find.bySemanticsLabel(RegExp(part)), findsNothing);
       }
       semantics.dispose();
+    });
+
+    testWidgets('an error after a picture says that the connection was lost',
+        (tester) async {
+      final app = await pumpPanel(tester);
+      app.player.show(const PlayerState(error: 'Failed', hadPicture: true));
+      await app.wait(300);
+      expect(
+        find.text('The connection was lost. '
+            'This channel is not sending anything right now.'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a reconnect says why it takes longer', (tester) async {
+      final app = await pumpPanel(tester);
+      app.player.show(const PlayerState(isReconnecting: true, retryAttempt: 1));
+      await app.wait(300);
+      expect(find.text('Attempt 1 of 3'), findsOneWidget);
+      app.player.show(const PlayerState(
+        isReconnecting: true,
+        retryAttempt: 1,
+        isWaitingForConnection: true,
+      ));
+      await app.wait(300);
+      expect(find.text('Attempt 1 of 3'), findsNothing);
+      expect(find.textContaining('Waiting for a free one'), findsOneWidget);
+    });
+
+    testWidgets('the reason for a long wait does not move the circle',
+        (tester) async {
+      final app = await pumpPanel(tester);
+      final circle = find.byType(CircularProgressIndicator);
+      app.player.show(const PlayerState(isBuffering: true));
+      await app.wait(300);
+      final place = tester.getRect(circle);
+      expect(place.center, tester.getCenter(find.byType(Video)));
+      app.player.show(
+          const PlayerState(isBuffering: true, isWaitingForConnection: true));
+      await app.wait(300);
+      expect(tester.getRect(circle), place);
+      final reason = find.textContaining('Waiting for a free one');
+      expect(tester.getRect(reason).top, greaterThan(place.bottom));
     });
 
     testWidgets('survives a window that is tiny for a moment', (tester) async {
@@ -528,6 +573,14 @@ void main() {
       expect(app.currentId, 103);
       expect(find.text('Feed 4 of 4'), findsOneWidget);
       await app.finish();
+    });
+
+    testWidgets('are next to the error, and not on it', (tester) async {
+      final app = await pumpPanel(tester, size: const Size(300, 750));
+      app.player.show(const PlayerState(error: 'Failed'));
+      await app.wait();
+      expect(find.text('Try another feed'), findsOneWidget);
+      expect(find.text('Retry').hitTestable(), findsOneWidget);
     });
 
     testWidgets('hide the question where there is no room for it',
