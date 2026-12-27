@@ -3,10 +3,12 @@ import 'dart:async';
 import 'package:clock/clock.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:fake_async/fake_async.dart';
+import 'package:flowtv/core/errors/playlist_problem.dart';
 import 'package:flowtv/core/utils/time_zones.dart';
 import 'package:flowtv/data/datasources/local/drift/app_database.dart';
 import 'package:flowtv/presentation/providers/connectivity_provider.dart';
 import 'package:flowtv/presentation/providers/event_list_updater.dart';
+import 'package:flowtv/presentation/providers/playlist_problem_provider.dart';
 import 'package:flowtv/presentation/providers/playlist_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -234,6 +236,25 @@ void main() {
       expect(await updater.updateNow(), isTrue);
       manager.error = Exception('no');
       expect(await updater.updateNow(), isFalse);
+    });
+
+    test('tells the user if it did not, even if they know', () async {
+      final id = await addPlaylist('A');
+      container
+          .read(playlistProblemsProvider.notifier)
+          .set(id, PlaylistProblem.noAnswer);
+      final notices = <PlaylistNotice?>[];
+      container.listen(
+          playlistNoticeProvider, (_, notice) => notices.add(notice));
+
+      manager.error = Exception('no');
+      await updateIfStaleAt(evening);
+      expect(notices, isEmpty);
+      for (var i = 1; i <= 2; i++) {
+        await updater.updateNow();
+        expect(notices, hasLength(i));
+        expect(notices.last!.playlistId, id);
+      }
     });
 
     test('joins a download that is under way', () async {

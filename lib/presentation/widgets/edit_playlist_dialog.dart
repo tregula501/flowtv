@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -229,17 +231,24 @@ class _EditPlaylistDialogState extends ConsumerState<EditPlaylistDialog> {
         throw Exception(l10n.validationM3uUrl);
       }
 
-      await ref.read(playlistManagerProvider).updatePlaylist(
-            playlistId: widget.playlist.id,
-            name: name,
-            url: url,
-            epgUrl: epgUrl.isNotEmpty ? epgUrl : null,
-          );
+      final manager = ref.read(playlistManagerProvider);
+      await manager.updatePlaylist(
+        playlistId: widget.playlist.id,
+        name: name,
+        url: url,
+        epgUrl: epgUrl.isNotEmpty ? epgUrl : null,
+      );
+      // The channels are those of the old address. The user hears of it if this
+      // fails, and does not have to wait here.
+      if (url != widget.playlist.url) {
+        unawaited(manager.refreshPlaylistNow(widget.playlist.id));
+      }
 
       if (mounted) {
         Navigator.pop(context);
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         // The address may contain the login.
         _error = AppLogger.redactUrl(e.toString())

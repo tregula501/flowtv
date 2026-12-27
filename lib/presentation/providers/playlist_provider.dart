@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -7,9 +9,11 @@ import '../../data/datasources/remote/m3u_parser.dart';
 import '../../data/datasources/remote/xtream_api_client.dart';
 import '../../data/repositories/channel_repository.dart';
 import '../../core/errors/exceptions.dart';
+import '../../core/errors/playlist_problem.dart';
 import '../../core/utils/logger.dart';
 import '../../core/utils/secure_storage.dart';
 import 'epg_provider.dart' show ProgressState;
+import 'playlist_problem_provider.dart';
 
 /// Progress callback for tracking import progress
 /// [current] is the number of items processed so far
@@ -57,6 +61,15 @@ final activePlaylistProvider = Provider<Playlist?>((ref) {
   return playlists.whenOrNull(
     data: (list) => list.where((p) => p.isActive).firstOrNull,
   );
+});
+
+/// Whether the active playlist could not be loaded the last time.
+final isActivePlaylistFailedProvider = Provider<bool>((ref) {
+  final id =
+      ref.watch(activePlaylistProvider.select((playlist) => playlist?.id));
+  return id != null &&
+      ref.watch(playlistProblemsProvider
+          .select((problems) => problems.containsKey(id)));
 });
 
 /// Playlist management provider
@@ -162,8 +175,9 @@ class PlaylistManager {
   final Ref _ref;
   final M3uParser _parser = M3uParser();
 
-  /// The refreshes that are running, by playlist.
-  final _refreshes = <int, Future<void>>{};
+  /// The refreshes that are running, by playlist. Those who wait for one do not
+  /// have to any more once it is outdated.
+  final _refreshes = <int, ({Future<void> done, Completer<void> outdated})>{};
 
   PlaylistManager(this._ref);
 
@@ -227,7 +241,7 @@ class PlaylistManager {
   /// broken export). Taking that literally would delete the whole playlist.
   static void _rejectEmpty(List<ProviderChannel> channels) {
     if (channels.isEmpty) {
-      throw const PlaylistParseException(
+      throw const EmptyPlaylistException(
         'The provider returned no channels. Your existing channels were kept.',
       );
     }
@@ -256,7 +270,7 @@ class PlaylistManager {
       final channels = _fromM3u(result);
       final total = channels.length;
       if (total == 0) {
-        throw const PlaylistParseException('No channels found in this playlist');
+        throw const EmptyPlaylistException('No channels found in this playlist');
       }
 
       onProgress?.call(0, total, 'Preparing database...');
@@ -319,7 +333,7 @@ class PlaylistManager {
     final total = channels.length;
 
     if (total == 0) {
-      throw Exception('No channels found on this server');
+      throw const EmptyPlaylistException('No channels found on this server');
     }
 
     onProgress?.call(0, total, 'Preparing database...');
@@ -372,7 +386,8 @@ class PlaylistManager {
         .getSingleOrNull();
     final isNewGuide = epgUrl != null && epgUrl != playlist?.epgUrl;
     // A refresh that is still running asks the old address.
-    if (url != null && url != playlist?.url) _refreshes.remove(playlistId);
+    final isNewAddress = url != null && url != playlist?.url;
+    final outdated = isNewAddress ? _refreshes.remove(playlistId) : null;
 
     final updates = PlaylistsCompanion(
       name: name != null ? Value(name) : const Value.absent(),
@@ -384,6 +399,14 @@ class PlaylistManager {
 
     await (_db.update(_db.playlists)..where((t) => t.id.equals(playlistId)))
         .write(updates);
+    if (isNewAddress) {
+      _ref.read(playlistProblemsProvider.notifier).clear(playlistId);
+      if (outdated != null) {
+        outdated.outdated.completeError(_changed);
+        // Others wait for the end of any download before they start their own.
+        _ref.read(playlistProgressProvider.notifier).stopLoading();
+      }
+    }
 
     AppLogger.info('Updated playlist: $playlistId');
   }
@@ -398,9 +421,12 @@ class PlaylistManager {
       await (_db.update(_db.playlists)..where((t) => t.id.equals(playlistId)))
           .write(const PlaylistsCompanion(isActive: Value(true)));
     });
+    showProblem(playlistId);
   }
 
   /// Delete a playlist and all its related data (channels, favorites, recordings)
+  /// If it was the active one, the newest of the others takes its place: without
+  /// any, the app would show nothing at all.
   Future<void> deletePlaylist(int playlistId) async {
     await _db.transaction(() async {
       // Children first: they reference the channels
@@ -419,7 +445,18 @@ class PlaylistManager {
 
       // Delete playlist
       await (_db.delete(_db.playlists)..where((t) => t.id.equals(playlistId))).go();
+
+      final others = await (_db.select(_db.playlists)
+            ..orderBy([(t) => OrderingTerm.desc(t.id)]))
+          .get();
+      if (others.isNotEmpty && !others.any((other) => other.isActive)) {
+        await (_db.update(_db.playlists)
+              ..where((t) => t.id.equals(others.first.id)))
+            .write(const PlaylistsCompanion(isActive: Value(true)));
+      }
     });
+
+    _ref.read(playlistProblemsProvider.notifier).clear(playlistId);
 
     // Clean up any stored credentials (outside transaction, separate storage)
     await SecureStorage.deleteCredentials(playlistId);
@@ -486,15 +523,82 @@ class PlaylistManager {
     int playlistId, {
     PlaylistProgressCallback? onProgress,
   }) {
-    if (_refreshes[playlistId] case final running?) return running;
+    if (_refreshes[playlistId] case final running?) return running.done;
 
-    late final Future<void> refresh;
-    refresh = _refresh(playlistId, onProgress).whenComplete(() {
-      if (identical(_refreshes[playlistId], refresh)) {
-        _refreshes.remove(playlistId);
-      }
+    final outdated = Completer<void>();
+    // Not any more after the user has changed the address.
+    bool isCurrent() => _refreshes[playlistId]?.outdated == outdated;
+    final refresh = _refreshAndNote(playlistId, onProgress, isCurrent)
+        .whenComplete(() {
+      if (isCurrent()) _refreshes.remove(playlistId);
     });
-    return _refreshes[playlistId] = refresh;
+    final done = Future.any([refresh, outdated.future]);
+    _refreshes[playlistId] = (done: done, outdated: outdated);
+    return done;
+  }
+
+  /// Refresh a playlist because the user asks for it. If that fails, they are
+  /// told so, even if they were before. Returns whether it worked.
+  Future<bool> refreshPlaylistNow(int playlistId) async {
+    try {
+      await refreshPlaylist(playlistId);
+      return true;
+    } catch (e) {
+      AppLogger.warning('Could not refresh the playlist: $e');
+      showProblem(playlistId);
+      return false;
+    }
+  }
+
+  /// Tell the user what is wrong with a playlist that they have asked for.
+  /// Nothing happens if there is nothing wrong.
+  void showProblem(int playlistId) {
+    if (!_ref.mounted) return;
+    if (_ref.read(playlistProblemsProvider)[playlistId] case final problem?) {
+      _ref
+          .read(playlistNoticeProvider.notifier)
+          .show(PlaylistNotice(playlistId, problem, isAsked: true));
+    }
+  }
+
+  /// Refreshes, and remembers whether that worked.
+  Future<void> _refreshAndNote(
+    int playlistId,
+    PlaylistProgressCallback? onProgress,
+    bool Function() isCurrent,
+  ) async {
+    try {
+      await _refresh(playlistId, onProgress);
+      if (_ref.mounted && isCurrent()) {
+        _ref.read(playlistProblemsProvider.notifier).clear(playlistId);
+      }
+    } catch (e) {
+      if (_ref.mounted && isCurrent()) {
+        await _noteProblem(playlistId, PlaylistProblem.of(e), isCurrent);
+      }
+      rethrow;
+    }
+  }
+
+  /// The user hears of a problem once, and only with the playlist they use: the
+  /// refresh at launch also tries the others.
+  Future<void> _noteProblem(
+    int playlistId,
+    PlaylistProblem problem,
+    bool Function() isCurrent,
+  ) async {
+    final stored = await (_db.select(_db.playlists)
+          ..where((t) => t.id.equals(playlistId)))
+        .getSingleOrNull();
+    if (stored == null || !_ref.mounted || !isCurrent()) return;
+
+    final isKnown = _ref.read(playlistProblemsProvider)[playlistId] == problem;
+    _ref.read(playlistProblemsProvider.notifier).set(playlistId, problem);
+    if (stored.isActive && !isKnown) {
+      _ref
+          .read(playlistNoticeProvider.notifier)
+          .show(PlaylistNotice(playlistId, problem, isAsked: false));
+    }
   }
 
   /// Give up a refresh of [playlist] that was started before the user changed
@@ -503,11 +607,11 @@ class PlaylistManager {
     final stored = await (_db.select(_db.playlists)
           ..where((t) => t.id.equals(playlist.id)))
         .getSingleOrNull();
-    if (stored?.url != playlist.url) {
-      throw const PlaylistParseException(
-          'The playlist was changed while it was being refreshed');
-    }
+    if (stored?.url != playlist.url) throw _changed;
   }
+
+  static const _changed = PlaylistParseException(
+      'The playlist was changed while it was being refreshed');
 
   Future<void> _refresh(
     int playlistId,
@@ -572,7 +676,7 @@ class PlaylistManager {
 
     if (username == null || username.isEmpty || password == null) {
       _ref.read(playlistProgressProvider.notifier).stopLoading();
-      throw Exception(
+      throw MissingLoginException(
         'Xtream playlist credentials not found in secure storage. '
         'Please re-enter your credentials for "${playlist.name}".',
       );

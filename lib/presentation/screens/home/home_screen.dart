@@ -682,7 +682,7 @@ class _Title extends ConsumerWidget {
   }
 }
 
-/// "Sat, Dec 26, updated 2h ago". Follows the clock.
+/// "Sat, Dec 26, updated 2h ago", or that this did not work. Follows the clock.
 class _DateLine extends ConsumerWidget {
   const _DateLine({required this.isShort});
 
@@ -694,8 +694,18 @@ class _DateLine extends ConsumerWidget {
     final now = ref.watch(nowProvider);
     final updatedAt = ref.watch(
         activePlaylistProvider.select((playlist) => playlist?.lastRefresh));
+    final today = todayLabel(context, now);
+    if (ref.watch(isActivePlaylistFailedProvider)) {
+      return _DetailLine(
+        // There would be no room left for what matters.
+        isShort ? '' : '$today, ',
+        warning: updatedAt == null || isShort
+            ? l10n.listUpdateFailed
+            : l10n.listUpdateFailedSince(updatedAt.relativeTime),
+      );
+    }
     return _DetailLine([
-      todayLabel(context, now),
+      today,
       if (updatedAt != null && !isShort)
         l10n.listUpdated(updatedAt.relativeTime),
     ].join(', '));
@@ -729,13 +739,25 @@ class _GuideLine extends ConsumerWidget {
 }
 
 class _DetailLine extends StatelessWidget {
-  const _DetailLine(this.text);
+  const _DetailLine(this.text, {this.warning});
 
   final String text;
 
+  /// Comes after the text, and stands out from it.
+  final String? warning;
+
   @override
-  Widget build(BuildContext context) => Text(
-        text,
+  Widget build(BuildContext context) => Text.rich(
+        TextSpan(
+          text: text,
+          children: [
+            if (warning != null)
+              TextSpan(
+                text: warning,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+          ],
+        ),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
@@ -759,13 +781,9 @@ class _RefreshButtonState extends ConsumerState<_RefreshButton> {
   bool _isUpdating = false;
 
   Future<void> _update() async {
-    // The user may be somewhere else by the time it fails.
-    final messenger = ScaffoldMessenger.of(context);
-    final failed = AppLocalizations.of(context)!.refreshListFailed;
     setState(() => _isUpdating = true);
-    final isUpdated = await ref.read(eventListUpdaterProvider).updateNow();
+    await ref.read(eventListUpdaterProvider).updateNow();
     if (mounted) setState(() => _isUpdating = false);
-    if (!isUpdated) messenger.showSnackBar(SnackBar(content: Text(failed)));
   }
 
   @override

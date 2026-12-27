@@ -50,8 +50,10 @@ Future<void> refreshGuide(BuildContext context, WidgetRef ref) async {
   // The user may be somewhere else by the time it fails.
   final messenger = ScaffoldMessenger.of(context);
   final l10n = AppLocalizations.of(context)!;
-  void say(String text) =>
-      messenger.showSnackBar(SnackBar(content: Text(text)));
+  // An answer does not wait until an older message is gone.
+  void say(String text) => messenger
+    ..removeCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(text)));
 
   if ((ref.read(activePlaylistProvider)?.epgUrl ?? '').isEmpty) {
     say(l10n.noGuideAddress);

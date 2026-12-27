@@ -41,3 +41,23 @@ class ApiException extends AppException {
     super.originalError,
   });
 }
+
+/// The provider does not accept the login.
+class LoginException extends ApiException {
+  const LoginException(super.message);
+}
+
+/// The app does not have the login of an account (any more).
+class MissingLoginException extends ApiException {
+  const MissingLoginException(super.message);
+}
+
+/// More than this app can read.
+class PlaylistTooLargeException extends PlaylistParseException {
+  const PlaylistTooLargeException(super.message);
+}
+
+/// A playlist without channels.
+class EmptyPlaylistException extends PlaylistParseException {
+  const EmptyPlaylistException(super.message);
+}

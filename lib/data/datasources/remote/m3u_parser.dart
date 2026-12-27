@@ -94,11 +94,11 @@ class M3uParser {
       );
 
       if (response.data == null || response.data!.isEmpty) {
-        throw const PlaylistParseException('Empty playlist received');
+        throw const EmptyPlaylistException('Empty playlist received');
       }
 
       if (response.data!.length > AppConstants.maxM3uFileSizeBytes) {
-        throw PlaylistParseException(
+        throw PlaylistTooLargeException(
           'M3U file too large: ${response.data!.length} bytes exceeds '
           '${AppConstants.maxM3uFileSizeBytes} byte limit',
         );

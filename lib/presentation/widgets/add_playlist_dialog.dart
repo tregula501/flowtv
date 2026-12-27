@@ -3,10 +3,12 @@ import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../providers/playlist_provider.dart';
+import '../../core/errors/playlist_problem.dart';
 import '../../core/extensions/string_extensions.dart';
 import '../../core/themes/motion.dart';
 import '../../core/utils/logger.dart';
 import '../../l10n/app_localizations.dart';
+import 'playlist_notices.dart';
 
 class AddPlaylistDialog extends ConsumerStatefulWidget {
   const AddPlaylistDialog({super.key});
@@ -294,15 +296,17 @@ class _AddPlaylistDialogState extends ConsumerState<AddPlaylistDialog>
 
   Future<void> _submit() async {
     final l10n = AppLocalizations.of(context)!;
+    final messenger = ScaffoldMessenger.of(context);
+    final isM3u = _tabController.index == 0;
+    final name =
+        (isM3u ? _m3uNameController : _xtreamNameController).text.trim();
     setState(() {
       _error = null;
       _isLoading = true;
     });
 
     try {
-      if (_tabController.index == 0) {
-        // M3U
-        final name = _m3uNameController.text.trim();
+      if (isM3u) {
         final url = _m3uUrlController.text.trim();
         final epgUrl = _epgUrlController.text.trim();
 
@@ -320,7 +324,6 @@ class _AddPlaylistDialogState extends ConsumerState<AddPlaylistDialog>
             );
       } else {
         // Xtream Codes
-        final name = _xtreamNameController.text.trim();
         final serverUrl = _xtreamServerController.text.trim();
         final username = _xtreamUsernameController.text.trim();
         final password = _xtreamPasswordController.text.trim();
@@ -350,11 +353,19 @@ class _AddPlaylistDialogState extends ConsumerState<AddPlaylistDialog>
         Navigator.pop(context);
       }
     } catch (e) {
-      setState(() {
-        // The address may contain the login.
-        _error = AppLogger.redactUrl(e.toString())
-            .replaceFirst('Exception: ', '');
-      });
+      final reason = playlistProblemText(l10n, PlaylistProblem.of(e));
+      if (mounted) {
+        setState(() {
+          _error = reason ??
+              // The address may contain the login.
+              AppLogger.redactUrl(e.toString()).replaceFirst('Exception: ', '');
+        });
+      } else if (messenger.mounted) {
+        // The dialog can be closed in the meantime.
+        messenger.showSnackBar(SnackBar(
+          content: Text([l10n.playlistNotLoaded(name), ?reason].join(' ')),
+        ));
+      }
     } finally {
       if (mounted) {
         setState(() {
