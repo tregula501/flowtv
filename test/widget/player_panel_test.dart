@@ -11,6 +11,7 @@ import 'package:flowtv/presentation/providers/channel_panel_provider.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/providers/today_provider.dart';
+import 'package:flowtv/presentation/screens/player/fullscreen_player_screen.dart';
 import 'package:flowtv/presentation/screens/player/mobile_player_screen.dart';
 import 'package:flowtv/presentation/screens/player/player_screen.dart';
 import 'package:flowtv/presentation/widgets/today/channel_panel.dart';
@@ -439,15 +440,23 @@ void main() {
     testWidgets('an error never shows the address, which has the login in it',
         (tester) async {
       final semantics = tester.ensureSemantics();
-      final app = await pumpPanel(tester);
-      app.player.show(const PlayerState(
-          error: 'Failed to open http://tv.example/somebody/secret/1.ts'));
-      await app.wait(300);
-      expect(find.text('This channel is not sending anything right now.'),
-          findsOneWidget);
-      for (final part in ['tv.example', 'somebody', 'secret']) {
-        expect(find.textContaining(part), findsNothing);
-        expect(find.bySemanticsLabel(RegExp(part)), findsNothing);
+      for (final screen in [
+        const PlayerScreen(),
+        const FullscreenPlayerScreen(),
+        MobilePlayerScreen(channel: _espn, onBack: () {}),
+      ]) {
+        final app =
+            await pumpPlayer(tester, screen, size: const Size(410, 750));
+        app.player.show(const PlayerState(
+            error: 'Failed to open http://tv.example/somebody/secret/1.ts'));
+        await app.wait(300);
+        expect(find.text('This channel is not sending anything right now.'),
+            findsOneWidget);
+        for (final part in ['tv.example', 'somebody', 'secret']) {
+          expect(find.textContaining(part), findsNothing);
+          expect(find.bySemanticsLabel(RegExp(part)), findsNothing);
+        }
+        await tester.pumpWidget(const SizedBox());
       }
       semantics.dispose();
     });

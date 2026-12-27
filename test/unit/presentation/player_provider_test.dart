@@ -240,7 +240,10 @@ void main() {
     test('every one of them looks different', () {
       const modes = AspectRatioMode.values;
       expect(
-        {for (final mode in modes) (mode.aspectRatio, mode.displayName == 'Fill')},
+        {
+          for (final mode in modes)
+            (mode.aspectRatio, mode == AspectRatioMode.fill),
+        },
         hasLength(modes.length),
       );
     });

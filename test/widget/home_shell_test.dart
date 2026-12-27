@@ -1262,12 +1262,15 @@ void main() {
       await tester.pump();
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
 
-      await tester.pump(const Duration(seconds: 6));
+      player.setAutoRetryEnabled(false);
+      (player.player as FakePlayer)
+          .emitError('Failed to open http://tv.example/somebody/secret/1.ts');
+      await tester.pump();
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('This channel is not sending anything right now.'),
           findsOneWidget);
       expect(find.text('Retry').hitTestable(), findsOneWidget);
-      expect(find.textContaining('example.com'), findsNothing);
+      expect(find.textContaining('secret'), findsNothing);
       await tester.tap(find.byTooltip('Exit PiP (double-click)'));
       tester.view.physicalSize = _pc;
       await tester.pump(const Duration(seconds: 1));

@@ -363,8 +363,8 @@ void main() {
   });
 
   for (final taps in [2, 3]) {
-    testWidgets('$taps quick taps leave fullscreen, also where a button comes up',
-        (tester) async {
+    testWidgets('$taps quick taps leave fullscreen, also where a button comes '
+        'up', (tester) async {
       final controller = await pumpWatching(tester);
       // Where the button will be, and not yet is.
       final hidden = tester.getCenter(find.byTooltip('Mute'));
