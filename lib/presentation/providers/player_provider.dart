@@ -499,7 +499,8 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
 
     _subscriptions.add(
       _player!.stream.position.listen((position) {
-        if (_isDisposed) return;
+        // While the next channel is opening it is still the one before.
+        if (_isDisposed || state.isOpening) return;
         final wasStarting = _isStarting;
         _progress.onPosition(position);
         if (wasStarting && _progress.started) {

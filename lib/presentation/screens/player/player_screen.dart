@@ -233,6 +233,7 @@ class PlayerStatus extends ConsumerWidget {
           retryAttempt: s.retryAttempt,
           maxRetries: s.maxRetries,
           hasFailed: s.error != null,
+          hadPicture: s.hadPicture,
         )));
 
     // Each state is a single keyed child, so that AnimatedSwitcher can cross-fade
@@ -280,6 +281,7 @@ class PlayerStatus extends ConsumerWidget {
               ? LayoutBuilder(
                   key: const ValueKey('error'),
                   builder: (context, constraints) => _ErrorCard(
+                    hadPicture: s.hadPicture,
                     canChangeFeed: constraints.maxWidth >= _minWidthForFeeds,
                   ),
                 )
@@ -374,15 +376,14 @@ class _StatusCard extends StatelessWidget {
 /// Never shows the error itself: it may contain the address of the stream, and
 /// with it the login. The log has it, without them.
 class _ErrorCard extends ConsumerWidget {
-  const _ErrorCard({required this.canChangeFeed});
+  const _ErrorCard({required this.hadPicture, required this.canChangeFeed});
 
+  final bool hadPicture;
   final bool canChangeFeed;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
-    final hadPicture =
-        ref.watch(playerControllerProvider.select((s) => s.hadPicture));
     final hasMoreFeeds = ref.watch(
       currentEventProvider.select((event) => (event?.feeds.length ?? 0) > 1),
     );
@@ -391,6 +392,11 @@ class _ErrorCard extends ConsumerWidget {
       tapTargetSize: MaterialTapTargetSize.padded,
       visualDensity: VisualDensity.standard,
     );
+    // It can still be pressed while it fades out. The second press of a double
+    // click would go on to yet another feed.
+    VoidCallback ifFailed(VoidCallback action) => () {
+          if (ref.read(playerControllerProvider).error != null) action();
+        };
     return Center(
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 12),
@@ -446,12 +452,12 @@ class _ErrorCard extends ConsumerWidget {
                 if (canChangeFeed && hasMoreFeeds)
                   FilledButton(
                     style: buttonStyle,
-                    onPressed: () => watchNextFeed(ref),
+                    onPressed: ifFailed(() => watchNextFeed(ref)),
                     child: Text(l10n.tryAnotherFeed),
                   ),
                 ElevatedButton(
                   style: buttonStyle,
-                  onPressed: () => _watchAgain(ref),
+                  onPressed: ifFailed(() => _watchAgain(ref)),
                   child: Text(l10n.retry),
                 ),
               ],

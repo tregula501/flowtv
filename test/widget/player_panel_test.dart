@@ -472,11 +472,12 @@ void main() {
       final app = await pumpPanel(tester);
       app.player.show(const PlayerState(error: 'Failed', hadPicture: true));
       await app.wait(300);
-      expect(
-        find.text('The connection was lost. '
-            'This channel is not sending anything right now.'),
-        findsOneWidget,
-      );
+      final text = find.text('The connection was lost. '
+          'This channel is not sending anything right now.');
+      expect(text, findsOneWidget);
+      app.player.show(const PlayerState(isBuffering: true));
+      await app.wait(100);
+      expect(text, findsOneWidget, reason: 'it does not change while it fades');
     });
 
     testWidgets('a reconnect says why it takes longer', (tester) async {

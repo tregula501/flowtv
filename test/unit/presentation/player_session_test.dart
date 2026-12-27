@@ -252,6 +252,26 @@ void main() {
     });
   });
 
+  test('what is left of the stream before is not a picture', () {
+    run((async, controller, player, state) {
+      controller.playChannel(a);
+      async.elapse(const Duration(seconds: 6));
+      player.alive.clear();
+      // The server does not close it, so it goes on for a while.
+      player.hangsOnStop = true;
+      controller.playChannel(b);
+      async.elapse(const Duration(seconds: 2));
+      expect(player.opened, ['1']);
+      async.elapse(const Duration(seconds: 2));
+      expect(player.opened, ['1', '2']);
+      expect(state().hadPicture, isFalse);
+      expect(state().isBuffering, isTrue);
+      async.elapse(const Duration(seconds: 6));
+      expect(state().error, isNotNull);
+      expect(state().hadPicture, isFalse);
+    });
+  });
+
   test('the volume is shown before the player answers', () {
     run((async, controller, player, state) {
       controller.setVolume(0.4);

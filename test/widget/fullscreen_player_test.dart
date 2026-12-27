@@ -198,9 +198,15 @@ void main() {
       controller.playChannel(raiders.feeds.first.channel);
       await wait(tester, 6000);
       expect(find.text('Retry').hitTestable(), findsOneWidget);
-      await tester.tap(onMessage);
+      // A double click goes on by one feed only, also while the message fades.
+      final place = tester.getCenter(onMessage);
+      await tester.tapAt(place);
+      await wait(tester, 100);
+      expect(onMessage.hitTestable(), findsOneWidget);
+      await tester.tapAt(place);
       await wait(tester, 500);
       expect(container.read(currentChannelProvider)?.id, 101);
+      expect((controller.player as FakePlayer).opened, ['100.ts', '101.ts']);
 
       container.read(currentChannelProvider.notifier).select(channel);
       controller.playChannel(channel);
