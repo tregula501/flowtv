@@ -6,6 +6,7 @@ import 'package:flowtv/presentation/providers/channel_panel_provider.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/screens/player/fullscreen_player_screen.dart';
+import 'package:flowtv/presentation/screens/player/player_screen.dart';
 import 'package:flowtv/presentation/widgets/today/channel_panel.dart';
 import 'package:flowtv/presentation/widgets/today/event_tile.dart';
 import 'package:flowtv/presentation/widgets/video_player_controls.dart';
@@ -25,7 +26,12 @@ class _Manager extends ChannelManager {
 }
 
 void main() {
-  setUp(mockWakelock);
+  setUp(() {
+    mockWakelock();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+            const MethodChannel('window_manager'), (_) async => null);
+  });
 
   final channel = testChannel(1, name: 'Test Channel');
   const screen = Size(1280, 800);
@@ -180,6 +186,36 @@ void main() {
       await finish(tester, controller);
     });
 
+    testWidgets('is on the message when the feed does not play',
+        (tester) async {
+      final controller =
+          await pumpFullscreen(tester, current: raiders.feeds.first.channel);
+      final onMessage = find.descendant(
+        of: find.byType(PlayerStatus),
+        matching: find.text('Try another feed'),
+      );
+      (controller.player as FakePlayer).alive.clear();
+      controller.playChannel(raiders.feeds.first.channel);
+      await wait(tester, 6000);
+      expect(find.text('Retry').hitTestable(), findsOneWidget);
+      // A double click goes on by one feed only, also while the message fades.
+      final place = tester.getCenter(onMessage);
+      await tester.tapAt(place);
+      await wait(tester, 100);
+      expect(onMessage.hitTestable(), findsOneWidget);
+      await tester.tapAt(place);
+      await wait(tester, 500);
+      expect(container.read(currentChannelProvider)?.id, 101);
+      expect((controller.player as FakePlayer).opened, ['100.ts', '101.ts']);
+
+      container.read(currentChannelProvider.notifier).select(channel);
+      controller.playChannel(channel);
+      await wait(tester, 6000);
+      expect(find.text('Retry').hitTestable(), findsOneWidget);
+      expect(onMessage, findsNothing);
+      await finish(tester, controller);
+    });
+
     testWidgets('is only there if there is one', (tester) async {
       await pumpFullscreen(tester, current: broncos.feeds.first.channel);
       expect(button, findsNothing);
@@ -241,6 +277,21 @@ void main() {
     }
   });
 
+  testWidgets('reloading shows at once that it loads, with nothing over the '
+      'buttons', (tester) async {
+    final controller = await pumpFullscreen(tester);
+    await play(tester, controller);
+    await wait(tester, 500);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    await tester.tap(find.byTooltip('Refresh Stream'));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await wait(tester, 500);
+    expect((controller.player as FakePlayer).opened, ['1', '1']);
+    expect(find.byType(SnackBar), findsNothing);
+    await finish(tester, controller);
+  });
+
   testWidgets('the hint about the ESC key can be read, and is only there while '
       'it is right', (tester) async {
     await pumpFullscreen(tester);
@@ -294,6 +345,110 @@ void main() {
     await tap(const Offset(500, 350));
     expect(controlsShown(tester), isFalse);
     await finish(tester, controller);
+  });
+
+  /// Playing for so long that the controls are gone.
+  Future<PlayerControllerNotifier> pumpWatching(WidgetTester tester) async {
+    final controller = await pumpFullscreen(tester);
+    await controller.setFullscreen(true);
+    await play(tester, controller);
+    await wait(tester, 4000);
+    expect(controlsShown(tester), isFalse);
+    return controller;
+  }
+
+  testWidgets('the controls move in the frame after a tap', (tester) async {
+    final controller = await pumpWatching(tester);
+    final hidden = tester.getTopLeft(find.text('Test Channel')).dy;
+    await tester.tapAt(const Offset(640, 200));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(tester.getTopLeft(find.text('Test Channel')).dy,
+        greaterThan(hidden));
+    await finish(tester, controller);
+  });
+
+  for (final (taps, gap, held) in const [
+    (2, 200, 0),
+    (3, 100, 0),
+    (2, 240, 80),
+  ]) {
+    testWidgets('$taps taps leave fullscreen, also where a button comes up: '
+        '$gap ms apart, held for $held ms', (tester) async {
+      final controller = await pumpWatching(tester);
+      // Where the button will be, and not yet is.
+      final hidden = tester.getCenter(find.byTooltip('Mute'));
+      final place = Offset(hidden.dx, 760);
+      for (var i = 0; i < taps; i++) {
+        final finger = await tester.startGesture(place);
+        await tester.pump(Duration(milliseconds: held));
+        await finger.up();
+        for (var ms = 0; ms < gap; ms += 20) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+      }
+      expect(tester.getRect(find.byTooltip('Mute')).contains(place), isTrue);
+      final state = container.read(playerControllerProvider);
+      expect(state.isFullscreen, isFalse);
+      expect(state.isMuted, isFalse);
+
+      // Later it is a button like any other.
+      await wait(tester, 300);
+      await tester.tapAt(place);
+      expect(container.read(playerControllerProvider).isMuted, isTrue);
+      await finish(tester, controller);
+    });
+  }
+
+  testWidgets('the controls stay up until there is a picture', (tester) async {
+    final controller = await pumpWatching(tester);
+    final player = controller.player as FakePlayer;
+
+    // A stall in the middle of a game is no reason to cover it.
+    player.freeze();
+    await wait(tester, 1000);
+    expect(container.read(playerControllerProvider).isBuffering, isTrue);
+    expect(controlsShown(tester), isFalse);
+
+    player.startDelay = const Duration(milliseconds: 3500);
+    controller.playChannel(channel);
+    await wait(tester, 300);
+    expect(controlsShown(tester), isTrue);
+    await tester.tapAt(const Offset(640, 200));
+    await wait(tester, 3400);
+    expect(controlsShown(tester), isTrue, reason: 'still loading');
+    await wait(tester, 3000);
+    expect(controlsShown(tester), isTrue, reason: 'time to look at them');
+    await wait(tester, 1000);
+    expect(controlsShown(tester), isFalse);
+
+    // The connection drops, and nothing comes back.
+    player.alive.clear();
+    player.drop();
+    await wait(tester, 5000);
+    expect(container.read(playerControllerProvider).isReconnecting, isTrue);
+    expect(controlsShown(tester), isTrue);
+    controller.playChannel(channel);
+    await wait(tester, 10000);
+    expect(container.read(playerControllerProvider).error, isNotNull);
+    expect(controlsShown(tester), isTrue);
+    await finish(tester, controller);
+  });
+
+  testWidgets('the title says which feed is on', (tester) async {
+    final controller =
+        await pumpFullscreen(tester, current: raiders.feeds.first.channel);
+    expect(find.text('Feed 1 of 3, NFL, started 7:00 PM'), findsOneWidget);
+    await tester.tap(find.byTooltip('Try another feed'));
+    await tester.pump();
+    expect(find.text('Feed 2 of 3, NFL, started 7:00 PM'), findsOneWidget);
+    await finish(tester, controller);
+
+    container
+        .read(currentChannelProvider.notifier)
+        .select(broncos.feeds.first.channel);
+    await tester.pump();
+    expect(find.text('NFL, started 7:00 PM'), findsOneWidget);
   });
 
   testWidgets('controls hide during playback and return on mouse movement',
@@ -443,6 +598,26 @@ void main() {
       await finish(tester, controller);
     });
 
+    testWidgets('does not open again what is on, unless it has failed',
+        (tester) async {
+      final controller = await pumpFullscreen(tester);
+      final player = controller.player as FakePlayer..alive.clear();
+      await openList(tester);
+      await tester.tap(inPanel(find.text('Recent')));
+      await tester.pump();
+      for (var i = 0; i < 3; i++) {
+        await tester.tap(inPanel(find.text('City News')));
+        await wait(tester, 400);
+      }
+      expect(player.opened, ['3.ts']);
+      await wait(tester, 5000);
+      expect(container.read(playerControllerProvider).error, isNotNull);
+      await tester.tap(inPanel(find.text('City News')));
+      await wait(tester, 400);
+      expect(player.opened, ['3.ts', '3.ts']);
+      await finish(tester, controller);
+    });
+
     testWidgets('controls hide without it, but not while it is used',
         (tester) async {
       final controller = await pumpFullscreen(tester);
@@ -575,6 +750,18 @@ void main() {
       await press(tester, LogicalKeyboardKey.space);
       expect(heard, [LogicalKeyboardKey.space],
           reason: 'the home screen pauses with it');
+      await finish(tester, controller);
+    });
+
+    testWidgets('shows the controls when M mutes', (tester) async {
+      final controller = await pumpFullscreen(tester, host: host);
+      await play(tester, controller);
+      await wait(tester, 4000);
+      expect(controlsShown(tester), isFalse);
+      await press(tester, LogicalKeyboardKey.keyM);
+      await wait(tester, 300);
+      expect(heard, contains(LogicalKeyboardKey.keyM));
+      expect(controlsShown(tester), isTrue);
       await finish(tester, controller);
     });
   });

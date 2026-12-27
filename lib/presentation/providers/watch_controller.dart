@@ -34,6 +34,12 @@ class WatchController {
   /// The channel the TV was told to play.
   int? _castChannelId;
 
+  /// The request that waits for the provider after a cast.
+  int? _bringingBack;
+
+  /// Whether the current channel is about to open on this device by itself.
+  bool get isBringingBack => _bringingBack == _request;
+
   PlayerControllerNotifier get _player =>
       _ref.read(playerControllerProvider.notifier);
   CastControllerNotifier get _cast => _ref.read(castControllerProvider.notifier);
@@ -109,15 +115,17 @@ class WatchController {
 
   /// Stop casting and carry on with the current channel on this device.
   Future<void> bringBack() async {
-    final request = ++_request;
+    final request = _bringingBack = ++_request;
     _cast.setPreparing(false);
     _castChannelId = null;
     await _cast.disconnect();
     await Future.delayed(_releaseAfterCast);
 
     // The user may have closed the player or picked something else by now.
+    if (request != _request) return;
+    _bringingBack = null;
     final channel = _ref.read(currentChannelProvider);
-    if (request != _request || channel == null) return;
+    if (channel == null) return;
     await _playHere(channel, request);
   }
 

@@ -11,6 +11,7 @@ import 'package:flowtv/l10n/app_localizations.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/epg_provider.dart';
 import 'package:flowtv/presentation/providers/guide_provider.dart';
+import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/providers/playlist_provider.dart';
 import 'package:flowtv/presentation/providers/today_provider.dart';
 import 'package:flowtv/presentation/providers/watch_controller.dart';
@@ -46,6 +47,9 @@ class _FakeWatchController extends Fake implements WatchController {
 
   final Ref _ref;
   final List<int> watched = [];
+
+  @override
+  bool get isBringingBack => false;
 
   @override
   Future<void> watch(Channel channel) async {
@@ -137,6 +141,7 @@ Future<ProviderContainer> _pump(
       finishedChannelIdsProvider.overrideWithValue(const {}),
       activePlaylistProvider.overrideWithValue(playlist ?? _playlist()),
       watchControllerProvider.overrideWith(_FakeWatchController.new),
+      playerControllerProvider.overrideWith(OnAirPlayer.new),
       epgManagerProvider.overrideWith(_FakeEpgManager.new),
       if (channels == null)
         ...guideOverrides(
@@ -266,7 +271,7 @@ bool _isEnabled(WidgetTester tester, String tooltip) =>
         .onPressed !=
     null;
 
-final _details = find.text('Watch ESPN');
+final _details = find.text('Watch ESPN now');
 
 void main() {
   group('states', () {
@@ -1194,6 +1199,7 @@ void main() {
       );
       GuideEntry entry(EpgProgram program) => GuideEntry(program: program);
       final later = entry(_programs[1]);
+      final details = find.text('SportsCenter');
 
       // The player that opens has moved a later program under the mouse.
       openEntry(context, ref, _espn, entry(_bowlGame));
@@ -1201,11 +1207,11 @@ void main() {
       openEntry(context, ref, _espn, later);
       await tester.pump(const Duration(seconds: 1));
       expect(_watched(container), [_espn.channel.id]);
-      expect(_details, findsNothing);
+      expect(details, findsNothing);
 
       openEntry(context, ref, _espn, later);
       await tester.pump(const Duration(seconds: 1));
-      expect(_details, findsOneWidget);
+      expect(details, findsOneWidget);
       expect(_watched(container), [_espn.channel.id]);
     });
 
@@ -1341,15 +1347,33 @@ void main() {
       expect(find.byType(Dialog), findsNothing);
     });
 
-    testGuide('do not start again what is on', (tester) async {
-      for (final button in ['Tennis Channel (B)', 'Watch Tennis Channel']) {
-        final container = await open(tester, _tennis, _programs[2],
-            playing: _tennis.channels[1]);
-        await tester.tap(find.text(button));
-        await _settle(tester);
-        expect(find.byType(Dialog), findsNothing, reason: button);
-        expect(_watched(container), isEmpty, reason: button);
-      }
+    testGuide('do not start again what is on, unless it has failed',
+        (tester) async {
+      final container = await open(tester, _tennis, _programs[2],
+          playing: _tennis.channels[1]);
+      final button = find.ancestor(
+        of: find.text('Playing'),
+        matching: find.bySubtype<FilledButton>(),
+      );
+      expect(tester.widget<FilledButton>(button).onPressed, isNull);
+      expect(find.textContaining('Watch Tennis'), findsNothing);
+
+      (container.read(playerControllerProvider.notifier) as OnAirPlayer)
+          .show(const PlayerState(isPlaying: true, error: 'Failed'));
+      await tester.pump();
+      await tester.tap(find.text('Watch Tennis Channel now'));
+      await _settle(tester);
+      expect(find.byType(Dialog), findsNothing);
+      expect(_watched(container), [_tennis.channels[1].id]);
+    });
+
+    testGuide('close when the channel that is on is picked', (tester) async {
+      final container = await open(tester, _tennis, _programs[2],
+          playing: _tennis.channels[1]);
+      await tester.tap(find.text('Tennis Channel (B)'));
+      await _settle(tester);
+      expect(find.byType(Dialog), findsNothing);
+      expect(_watched(container), isEmpty);
     });
 
     testGuide('say the day and what the guide calls a game',

@@ -12,6 +12,7 @@ import 'package:flowtv/l10n/app_localizations.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/epg_provider.dart';
 import 'package:flowtv/presentation/providers/guide_provider.dart';
+import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/providers/today_provider.dart';
 import 'package:flowtv/presentation/providers/watch_controller.dart';
 import 'package:flowtv/presentation/widgets/common/app_error_view.dart';
@@ -56,6 +57,9 @@ class _FakeWatchController extends Fake implements WatchController {
 
   final Ref _ref;
   final List<int> watched = [];
+
+  @override
+  bool get isBringingBack => false;
 
   @override
   Future<void> watch(Channel channel) async {
@@ -186,6 +190,7 @@ Future<ProviderContainer> _pump(
     retry: (_, _) => null,
     overrides: [
       watchControllerProvider.overrideWith(_FakeWatchController.new),
+      playerControllerProvider.overrideWith(OnAirPlayer.new),
       nowProvider.overrideWith(() => _Clock(now ?? _now)),
       channelsProvider
           .overrideWith((ref) => Stream.value(channelsOf(stations ?? _stations))),

@@ -13,8 +13,7 @@ import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/epg_provider.dart';
 import 'package:flowtv/presentation/providers/event_list_updater.dart';
 import 'package:flowtv/presentation/providers/guide_provider.dart';
-import 'package:flowtv/presentation/providers/player_provider.dart'
-    hide PlayerState;
+import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/providers/playlist_provider.dart';
 import 'package:flowtv/presentation/providers/watch_controller.dart';
 import 'package:flowtv/presentation/screens/home/guide_view.dart';
@@ -28,9 +27,11 @@ import 'package:flowtv/presentation/widgets/category_sidebar.dart';
 import 'package:flowtv/presentation/widgets/channel_grid.dart';
 import 'package:flowtv/presentation/widgets/common/skeleton.dart';
 import 'package:flowtv/presentation/widgets/guide/guide_list.dart';
+import 'package:flowtv/presentation/widgets/today/channel_panel.dart';
 import 'package:flowtv/presentation/widgets/today/event_tile.dart';
 import 'package:flowtv/presentation/widgets/today/league_filter.dart';
 import 'package:flowtv/presentation/widgets/today/search_results.dart';
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -55,6 +56,9 @@ class _FakeWatchController extends Fake implements WatchController {
 
   final Ref _ref;
   final List<int> watched = [];
+
+  @override
+  bool get isBringingBack => false;
 
   @override
   Future<void> watch(Channel channel) async {
@@ -1037,6 +1041,46 @@ void main() {
       expect(find.byType(PlayerScreen), findsOneWidget);
     });
 
+    testWidgets('C takes the keyboard to the channel list, and everything '
+        'still works there', (tester) async {
+      final container = await _pump(tester, const HomeScreen());
+      container.read(currentChannelProvider.notifier).select(_espn);
+      await tester.pump();
+      await _press(tester, LogicalKeyboardKey.keyF);
+
+      bool isInList() =>
+          FocusManager.instance.primaryFocus!.context!
+              .findAncestorWidgetOfExactType<ChannelPanel>() !=
+          null;
+      PlayerState state() => container.read(playerControllerProvider);
+      await _press(tester, LogicalKeyboardKey.keyC);
+      expect(isInList(), isTrue);
+      await _press(tester, LogicalKeyboardKey.space);
+      expect(state().isActive, isTrue);
+      await _press(tester, LogicalKeyboardKey.space);
+      expect(state().isActive, isFalse);
+      await _press(tester, LogicalKeyboardKey.keyM);
+      expect(state().isMuted, isTrue);
+
+      await _press(tester, LogicalKeyboardKey.tab);
+      final button = FocusManager.instance.primaryFocus!.context!
+          .findAncestorWidgetOfExactType<FilterButton>();
+      expect(button?.label, 'On now');
+
+      for (final key in [LogicalKeyboardKey.keyC, LogicalKeyboardKey.escape]) {
+        await _press(tester, key);
+        expect(container.read(channelPanelOpenProvider), isFalse);
+        await _press(tester, LogicalKeyboardKey.keyC);
+        expect(isInList(), isTrue);
+      }
+      await _press(tester, LogicalKeyboardKey.keyF);
+      expect(_isFullscreen(container), isFalse);
+      await _press(tester, LogicalKeyboardKey.keyM);
+      expect(state().isMuted, isFalse);
+      container.read(playerControllerProvider.notifier).stop();
+      await tester.pump(const Duration(seconds: 5));
+    });
+
     testWidgets('leaving fullscreen closes the channel list', (tester) async {
       final container = await _pump(tester, const HomeScreen());
       container.read(currentChannelProvider.notifier).select(_espn);
@@ -1149,6 +1193,94 @@ void main() {
         600: 228,
         2560: 560,
       });
+    });
+
+    testGuide('is not started again by a press on what is on, unless it has '
+        'failed', (tester) async {
+      // A game, a station and a channel of the user all at once.
+      final espn = _espn.copyWith(isFavorite: true);
+      final container = await _pump(
+        tester,
+        const HomeScreen(),
+        channels: [espn, _movies],
+        overrides: _guide,
+      );
+      container.read(currentChannelProvider.notifier).select(espn);
+      final player = container.read(playerControllerProvider.notifier);
+      player.playChannel(espn);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      Future<void> pressAll() async {
+        for (final (group, target) in [
+          (todayFilterKey, find.text('Las Vegas Raiders')),
+          (todayFilterKey, find.text('ESPN')),
+          (guideFilterKey, find.text('Bowl game')),
+          (guideFilterKey, find.text('ESPN')),
+          ('US Sports', find.byType(ChannelTile)),
+        ]) {
+          container.read(selectedGroupProvider.notifier).select(group);
+          await tester.pump();
+          await tester.pump();
+          await tester.tap(target);
+          await tester.pump(kDoubleTapTimeout);
+        }
+        await _search(tester, 'espn');
+        await tester.tap(find.byType(ChannelTile));
+        await tester.pump(kDoubleTapTimeout);
+        container.read(channelSearchQueryProvider.notifier).clear();
+        await tester.pump();
+      }
+
+      await pressAll();
+      expect(container.read(playerControllerProvider).isBuffering, isTrue,
+          reason: 'still loading');
+      expect(_watched(container), isEmpty);
+
+      await tester.pump(const Duration(seconds: 5));
+      expect(container.read(playerControllerProvider).error, isNotNull);
+      await pressAll();
+      expect(_watched(container), List.filled(6, espn.id));
+      player.stop();
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('says in picture-in-picture that it is loading, or why it is '
+        'not playing', (tester) async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('window_manager'),
+        (call) async => switch (call.method) {
+          'getBounds' => {'x': 0.0, 'y': 0.0, 'width': 1280.0, 'height': 800.0},
+          'isAlwaysOnTop' => false,
+          _ => null,
+        },
+      );
+      final container = await _pump(tester, const HomeScreen());
+      final channel = _raiders.feeds.last.channel;
+      container.read(currentChannelProvider.notifier).select(channel);
+      final player = container.read(playerControllerProvider.notifier);
+      await player.setPiPMode(true);
+      tester.view.physicalSize = const Size(400, 250);
+      player.playChannel(channel);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+      player.setAutoRetryEnabled(false);
+      (player.player as FakePlayer)
+          .emitError('Failed to open http://tv.example/somebody/secret/1.ts');
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('This channel is not sending anything right now.'),
+          findsOneWidget);
+      expect(find.text('Retry').hitTestable(), findsOneWidget);
+      expect(find.textContaining('secret'), findsNothing);
+      await tester.tap(find.byTooltip('Exit PiP (double-click)'));
+      tester.view.physicalSize = _pc;
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(container.read(playerControllerProvider).isPiPMode, isFalse);
+      player.stop();
+      await tester.pump(const Duration(seconds: 1));
     });
 
     testWidgets('leaves fullscreen when there is no picture any more',

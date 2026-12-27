@@ -6,12 +6,12 @@ import '../../../data/datasources/local/drift/app_database.dart' show Channel;
 import '../../../l10n/app_localizations.dart';
 import '../../providers/channel_provider.dart';
 import '../../providers/today_provider.dart';
-import '../../providers/watch_controller.dart';
 import '../channel_grid.dart';
 import '../common/app_error_view.dart';
 import '../common/skeleton.dart';
 import 'event_card.dart';
 import 'event_tile.dart';
+import 'feed_bar.dart' show openChannel;
 import 'your_channels.dart';
 
 /// Games and channels that match what the user is searching for.
@@ -85,7 +85,7 @@ class _SliverChannels extends ConsumerWidget {
       final isPlaying = channel.id == currentId;
       void watch() {
         if (!ref.read(pageClicksProvider).accepts()) return;
-        ref.read(watchControllerProvider).watch(channel);
+        openChannel(ref, channel);
       }
 
       void toggleFavorite() {

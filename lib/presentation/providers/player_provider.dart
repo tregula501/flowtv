@@ -63,7 +63,6 @@ class TrackInfo {
 /// Aspect ratio options
 enum AspectRatioMode {
   auto,
-  fit,
   fill,
   ratio16x9,
   ratio4x3,
@@ -75,8 +74,6 @@ extension AspectRatioModeExtension on AspectRatioMode {
     switch (this) {
       case AspectRatioMode.auto:
         return 'Auto';
-      case AspectRatioMode.fit:
-        return 'Fit';
       case AspectRatioMode.fill:
         return 'Fill';
       case AspectRatioMode.ratio16x9:
@@ -91,8 +88,6 @@ extension AspectRatioModeExtension on AspectRatioMode {
   double? get aspectRatio {
     switch (this) {
       case AspectRatioMode.auto:
-        return null;
-      case AspectRatioMode.fit:
         return null;
       case AspectRatioMode.fill:
         return null;
@@ -114,6 +109,7 @@ class PlayerState {
   final bool isReconnecting; // Auto-retry in progress
   final bool isOpening; // A channel was chosen and is about to be opened
   final bool isWaitingForConnection; // The provider has none to spare
+  final bool hadPicture; // The channel has shown something since it was opened
   final bool isFullscreen; // OS fullscreen (covers entire monitor)
   final bool isPiPMode; // Picture-in-Picture mode (small always-on-top window)
   final double volume;
@@ -138,6 +134,17 @@ class PlayerState {
   /// buttons show "pause" for this.
   bool get isActive => isPlaying || isReconnecting || isOpening;
 
+  /// Whether there is nothing to see yet, or no longer. A short stall in the
+  /// middle of a game does not count.
+  bool get hasNoPicture =>
+      isOpening ||
+      isReconnecting ||
+      error != null ||
+      (isBuffering && !hadPicture);
+
+  /// Whether there is no sound, because of the button or the slider.
+  bool get isSilent => isMuted || volume == 0;
+
   const PlayerState({
     this.isPlaying = false,
     this.isBuffering = false,
@@ -145,6 +152,7 @@ class PlayerState {
     this.isReconnecting = false,
     this.isOpening = false,
     this.isWaitingForConnection = false,
+    this.hadPicture = false,
     this.isFullscreen = false,
     this.isPiPMode = false,
     this.volume = 1.0,
@@ -173,6 +181,7 @@ class PlayerState {
     bool? isReconnecting,
     bool? isOpening,
     bool? isWaitingForConnection,
+    bool? hadPicture,
     bool? isFullscreen,
     bool? isPiPMode,
     double? volume,
@@ -202,6 +211,7 @@ class PlayerState {
       isOpening: isOpening ?? this.isOpening,
       isWaitingForConnection:
           isWaitingForConnection ?? this.isWaitingForConnection,
+      hadPicture: hadPicture ?? this.hadPicture,
       isFullscreen: isFullscreen ?? this.isFullscreen,
       isPiPMode: isPiPMode ?? this.isPiPMode,
       volume: volume ?? this.volume,
@@ -279,8 +289,13 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
   Timer? _errorGraceTimer;
   static const _errorGrace = Duration(seconds: 3);
 
-  // Saved volume for mute/unmute (the stream listener overwrites state.volume)
-  double _preMuteVolume = 1.0;
+  // The volume to come back to from silence, and the one before it.
+  double _keptVolume = 1.0;
+  double _volumeBefore = 1.0;
+  DateTime? _keptAt;
+
+  // There is next to nothing to hear below this.
+  static const _minKeptVolume = 0.1;
 
   // Stream subscriptions for cleanup
   final List<StreamSubscription> _subscriptions = [];
@@ -314,7 +329,7 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     _player = null;
     _videoController = null;
 
-    _loadBufferSizeFromDb();
+    _loadSettingsFromDb();
     _initPlayer();
 
     _retry.onOpenAttempt = () {
@@ -348,8 +363,12 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     return const PlayerState();
   }
 
-  /// Load persisted buffer size from database
-  Future<void> _loadBufferSizeFromDb() async {
+  // Phones and tablets have keys for the volume. If it was low here as well, it
+  // would look like a fault.
+  static final _remembersVolume = !Platform.isAndroid && !Platform.isIOS;
+
+  /// Load persisted buffer size and volume from database
+  Future<void> _loadSettingsFromDb() async {
     try {
       final db = DatabaseService.instance;
       final settings = await (db.select(db.appSettingsTable)..limit(1)).getSingle();
@@ -365,8 +384,12 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
         await _applyBufferSettings();
         AppLogger.info('Loaded buffer size from DB: ${saved.displayName}');
       }
+      if (_remembersVolume && settings.volume != state.volume) {
+        _keptVolume = settings.volume;
+        await setVolume(_keptVolume);
+      }
     } catch (e) {
-      AppLogger.warning('Could not load buffer size from database: $e');
+      AppLogger.warning('Could not load player settings from database: $e');
     }
   }
 
@@ -475,18 +498,9 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
     );
 
     _subscriptions.add(
-      _player!.stream.volume.listen((volume) {
-        if (_isDisposed) return;
-        // Don't overwrite volume state while muted (keep showing pre-mute volume)
-        if (!state.isMuted) {
-          state = state.copyWith(volume: volume / 100);
-        }
-      }),
-    );
-
-    _subscriptions.add(
       _player!.stream.position.listen((position) {
-        if (_isDisposed) return;
+        // While the next channel is opening it is still the one before.
+        if (_isDisposed || state.isOpening) return;
         final wasStarting = _isStarting;
         _progress.onPosition(position);
         if (wasStarting && _progress.started) {
@@ -498,7 +512,10 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
             position < state.duration) {
           _filmPosition = position;
         }
-        state = state.copyWith(position: position);
+        state = state.copyWith(
+          position: position,
+          hadPicture: state.hadPicture || _progress.started,
+        );
       }),
     );
 
@@ -721,6 +738,7 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
         clearError: true,
         isBuffering: true,
         isOpening: true,
+        hadPicture: false,
         isPrebuffering: false,
         isReconnecting: false,
         bufferedDuration: Duration.zero,
@@ -883,21 +901,9 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
   }
 
   /// Refresh/reload the current channel (useful for frozen streams)
-  Future<void> refreshChannel(Channel channel) async {
-    final session = _beginSession();
-    _retry.cancelRetry(_updateState);
-    try {
-      AppLogger.info('Refreshing channel: ${channel.name}');
-      await _player?.stop();
-      // Small delay before reopening
-      await Future.delayed(const Duration(milliseconds: 300));
-      if (session != _session) return;
-      await playChannel(channel);
-    } catch (e, stack) {
-      AppLogger.error('Failed to refresh channel', e, stack);
-      if (session != _session) return;
-      state = state.copyWith(error: e.toString());
-    }
+  Future<void> refreshChannel(Channel channel) {
+    AppLogger.info('Refreshing channel: ${channel.name}');
+    return playChannel(channel);
   }
 
   /// Set buffer size for streaming
@@ -999,22 +1005,48 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
 
   /// Set volume (0.0 to 1.0)
   Future<void> setVolume(double volume) async {
+    // The steps of the slider do not end at exactly zero.
+    if (volume < 0.01) volume = 0;
+    // The player answers late while a stream hangs. The slider must not.
+    state = state.copyWith(volume: volume);
     await _player?.setVolume(volume * 100);
   }
 
-  /// Toggle mute
+  /// Come back to the current volume after silence and, on a PC, at the next
+  /// start. For when the user has let go of the slider.
+  Future<void> keepVolume() async {
+    // With the arrow keys that is after every step on the way to silence. All
+    // of them are one change.
+    final now = clock.now();
+    final last = _keptAt;
+    _keptAt = now;
+    if (last == null || now.difference(last) > const Duration(seconds: 1)) {
+      _volumeBefore = _keptVolume;
+    }
+    _keptVolume =
+        state.volume < _minKeptVolume ? _volumeBefore : state.volume;
+    if (!_remembersVolume) return;
+    try {
+      final db = DatabaseService.instance;
+      await (db.update(db.appSettingsTable)..where((t) => t.id.equals(1)))
+          .write(AppSettingsTableCompanion(volume: Value(_keptVolume)));
+    } catch (e) {
+      AppLogger.warning('Could not save the volume to database: $e');
+    }
+  }
+
+  /// Toggle mute. Also brings back the sound if the slider is at zero.
   void toggleMute() {
     final player = _player;
     if (player == null) return;
-    if (state.isMuted) {
-      // Restore the saved volume
-      player.setVolume(_preMuteVolume * 100);
+    if (state.isSilent) {
+      final volume = state.volume > 0 ? state.volume : _keptVolume;
+      state = state.copyWith(isMuted: false, volume: volume);
+      player.setVolume(volume * 100);
     } else {
-      // Save current volume before muting
-      _preMuteVolume = state.volume > 0 ? state.volume : 1.0;
+      state = state.copyWith(isMuted: true);
       player.setVolume(0);
     }
-    state = state.copyWith(isMuted: !state.isMuted);
   }
 
   /// Seek to position

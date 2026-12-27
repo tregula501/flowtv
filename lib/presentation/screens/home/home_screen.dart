@@ -151,6 +151,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with HomeSearch {
       case LogicalKeyboardKey.keyF:
         player.toggleFullscreen();
       case LogicalKeyboardKey.keyC when isFullscreen:
+        if (!ref.read(channelPanelOpenProvider)) {
+          ref.read(channelPanelFocusProvider).requestFocus();
+        }
         channelPanel.toggle();
       // A button that was reached with Tab wants to be pressed by it.
       case LogicalKeyboardKey.space when !_isOnButton:
@@ -374,6 +377,7 @@ class _PiPPlayerView extends ConsumerWidget {
                 controls: NoVideoControls,
               ),
             ),
+            const Positioned.fill(child: PlayerStatus()),
 
             // Minimal overlay with exit button
             Positioned(

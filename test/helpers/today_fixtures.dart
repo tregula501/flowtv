@@ -1,6 +1,7 @@
 import 'package:flowtv/data/datasources/local/drift/app_database.dart';
 import 'package:flowtv/domain/entities/sport_event.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
+import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/providers/today_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
@@ -19,6 +20,20 @@ class _FixedNow extends NowNotifier {
 
   @override
   void update() {}
+}
+
+/// Plays whatever is selected, without a native player.
+class OnAirPlayer extends PlayerControllerNotifier {
+  @override
+  PlayerState build() => const PlayerState(isPlaying: true);
+
+  @override
+  Channel? get currentChannel => ref.read(currentChannelProvider);
+
+  @override
+  bool get isPlaybackWanted => state.isPlaying;
+
+  void show(PlayerState state) => this.state = state;
 }
 
 Channel listedChannel(
