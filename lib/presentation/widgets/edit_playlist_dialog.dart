@@ -248,6 +248,7 @@ class _EditPlaylistDialogState extends ConsumerState<EditPlaylistDialog> {
         Navigator.pop(context);
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         // The address may contain the login.
         _error = AppLogger.redactUrl(e.toString())

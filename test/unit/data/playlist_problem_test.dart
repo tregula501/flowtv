@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart' hide isNull, isNotNull;
+import 'package:flowtv/core/errors/exceptions.dart';
 import 'package:flowtv/core/errors/playlist_problem.dart';
 import 'package:flowtv/data/datasources/local/drift/app_database.dart';
 import 'package:flowtv/data/datasources/remote/xtream_api_client.dart';
+import 'package:flowtv/presentation/providers/event_list_updater.dart';
 import 'package:flowtv/presentation/providers/playlist_problem_provider.dart';
 import 'package:flowtv/presentation/providers/playlist_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -27,13 +30,24 @@ void main() {
   /// What the server says, by the first part of the path.
   late Map<String, (int status, String body)> answers;
 
+  /// How often each of them was asked for.
+  late Map<String, int> requests;
+
+  /// The address that does not answer while this is not completed.
+  late Completer<void> hanging;
+
   setUp(() async {
     db = useTestDatabase();
     answers = {};
+    requests = {};
+    hanging = Completer();
+    addTearDown(() => hanging.isCompleted ? null : hanging.complete());
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    server.listen((request) {
-      final (status, body) =
-          answers[request.uri.pathSegments.first] ?? (404, 'Not found');
+    server.listen((request) async {
+      final path = request.uri.pathSegments.first;
+      requests[path] = (requests[path] ?? 0) + 1;
+      if (path == 'hangs') await hanging.future;
+      final (status, body) = answers[path] ?? (404, 'Not found');
       request.response
         ..statusCode = status
         ..headers.contentType =
@@ -179,6 +193,80 @@ void main() {
     expect(notices, isEmpty);
   });
 
+  test('nobody waits for an address that was changed', () async {
+    answers['new'] = (200, _list);
+    final id = await addPlaylist('hangs');
+    final waiting = manager.refreshPlaylistNow(id);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(requests, {'hangs': 1});
+
+    await manager.updatePlaylist(playlistId: id, url: '$base/typo');
+    expect(await waiting, isFalse);
+    expect(notices, isEmpty);
+    expect(await manager.refreshPlaylistNow(id), isFalse);
+    final count = notices.length;
+    expect(count, isNot(0));
+
+    // Now the old one fails as well, and that is no news.
+    hanging.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(notices, hasLength(count));
+
+    await manager.updatePlaylist(playlistId: id, url: '$base/new');
+    expect(await manager.refreshPlaylistNow(id), isTrue);
+    expect(problems(), isEmpty);
+  });
+
+  test('the button of Today asks the new address as well', () async {
+    answers['new'] = (200, _list);
+    final id = await addPlaylist('hangs');
+    final updater = container.read(eventListUpdaterProvider);
+    for (final start in [manager.refreshPlaylistNow, (_) => updater.updateNow()]) {
+      await manager.updatePlaylist(playlistId: id, url: '$base/hangs');
+      requests.clear();
+      final first = start(id);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final second = updater.updateNow();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(requests, {'hangs': 1});
+
+      await manager.updatePlaylist(playlistId: id, url: '$base/new');
+      await Future.wait([first, second]);
+      expect(await updater.updateNow(), isTrue);
+      expect(requests['new'], isNotNull);
+      expect(problems(), isEmpty);
+      expect(notices, isEmpty);
+    }
+  });
+
+  test('another playlist takes the place of the active one', () async {
+    Future<List<int>> active() async => [
+          for (final playlist in await db.select(db.playlists).get())
+            if (playlist.isActive) playlist.id,
+        ];
+    Future<void> delete(int id) async {
+      try {
+        await manager.deletePlaylist(id);
+      } catch (_) {
+        // Stored logins cannot be reached in tests. The rows go first.
+      }
+    }
+
+    final first = await addPlaylist('first', isActive: false);
+    final expired = await addPlaylist('expired');
+    final second = await addPlaylist('second', isActive: false);
+    final newest = await addPlaylist('newest', isActive: false);
+
+    await delete(second);
+    expect(await active(), [expired]);
+    await delete(expired);
+    expect(await active(), [newest]);
+    await delete(newest);
+    expect(await active(), [first]);
+    await delete(first);
+    expect(await active(), isEmpty);
+  });
+
   test('nothing is said about a playlist that was deleted', () async {
     answers['list'] = (200, _loginPage);
     final id = await addPlaylist('list');
@@ -232,5 +320,12 @@ void main() {
   test('knows nothing about other errors', () {
     expect(PlaylistProblem.of(StateError('no')), PlaylistProblem.other);
     expect(PlaylistProblem.of(Exception('no')), PlaylistProblem.other);
+  });
+
+  test('tells problems of the app from those of the provider', () {
+    expect(PlaylistProblem.of(const PlaylistTooLargeException('')),
+        PlaylistProblem.tooLarge);
+    expect(PlaylistProblem.of(const MissingLoginException('')),
+        PlaylistProblem.noLogin);
   });
 }

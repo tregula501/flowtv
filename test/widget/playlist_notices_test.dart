@@ -5,6 +5,8 @@ import 'package:flowtv/core/errors/playlist_problem.dart';
 import 'package:flowtv/core/themes/app_theme.dart';
 import 'package:flowtv/data/datasources/local/drift/app_database.dart';
 import 'package:flowtv/l10n/app_localizations.dart';
+import 'package:flowtv/presentation/providers/channel_provider.dart';
+import 'package:flowtv/presentation/providers/multiview_provider.dart';
 import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/providers/playlist_problem_provider.dart';
 import 'package:flowtv/presentation/providers/playlist_provider.dart';
@@ -41,6 +43,9 @@ Playlist _playlist(
 class _Manager extends Fake implements PlaylistManager {
   final calls = <String>[];
   Object? error;
+
+  /// While set, adding a playlist does not finish.
+  Completer<void>? hold;
   final playlists = StreamController<List<Playlist>>.broadcast();
   late List<Playlist> stored;
 
@@ -75,8 +80,10 @@ class _Manager extends Fake implements PlaylistManager {
     required String url,
     String? epgUrl,
     PlaylistProgressCallback? onProgress,
-  }) async =>
-      throw error!;
+  }) async {
+    await hold?.future;
+    throw error!;
+  }
 }
 
 void main() {
@@ -88,7 +95,13 @@ void main() {
     useTestDatabase();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-            const MethodChannel('window_manager'), (_) async => null);
+      const MethodChannel('window_manager'),
+      (call) async => switch (call.method) {
+        'getBounds' => {'x': 0.0, 'y': 0.0, 'width': 1280.0, 'height': 800.0},
+        'isAlwaysOnTop' => false,
+        _ => null,
+      },
+    );
   });
 
   Future<void> pump(
@@ -96,6 +109,7 @@ void main() {
     Widget home, {
     List<Playlist>? playlists,
     Size size = const Size(1280, 800),
+    TargetPlatform platform = TargetPlatform.windows,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -121,7 +135,7 @@ void main() {
     await tester.pumpWidget(UncontrolledProviderScope(
       container: container,
       child: MaterialApp(
-        theme: AppTheme.darkTheme,
+        theme: AppTheme.darkTheme.copyWith(platform: platform),
         navigatorKey: navigatorKey,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
@@ -228,15 +242,99 @@ void main() {
       expect(find.text('Something else'), findsOneWidget);
     });
 
-    testWidgets('does not cover a video that fills the screen',
-        (tester) async {
-      await pump(tester, page);
-      container.read(playerControllerProvider.notifier).setFullscreen(true);
-      await tester.pump();
+    for (final (what, isPhone, open) in <(String, bool, void Function())>[
+      (
+        'fills the screen',
+        false,
+        () => container
+            .read(playerControllerProvider.notifier)
+            .setFullscreen(true),
+      ),
+      (
+        'plays in a small window',
+        false,
+        () => container.read(playerControllerProvider.notifier).setPiPMode(true),
+      ),
+      (
+        'is one of several',
+        false,
+        () => container.read(multiViewControllerProvider.notifier).enter(),
+      ),
+      (
+        'plays on a phone',
+        true,
+        () =>
+            container.read(currentChannelProvider.notifier).select(testChannel(1)),
+      ),
+    ]) {
+      testWidgets('is not in the way of a video that $what', (tester) async {
+        await pump(
+          tester,
+          page,
+          size: isPhone ? const Size(390, 844) : const Size(1280, 800),
+          platform: isPhone ? TargetPlatform.android : TargetPlatform.windows,
+        );
+        // It goes when the video comes.
+        await fail(tester, 1, PlaylistProblem.noAnswer);
+        expect(find.byType(SnackBar), findsOneWidget);
+        open();
+        await tester.pumpAndSettle();
+        expect(find.byType(SnackBar), findsNothing);
+
+        await fail(tester, 1, PlaylistProblem.noAnswer);
+        expect(find.byType(SnackBar), findsNothing);
+        // Unless the user waits for it.
+        await fail(tester, 1, PlaylistProblem.noAnswer, isAsked: true);
+        expect(find.byType(SnackBar), findsOneWidget);
+      });
+    }
+
+    testWidgets('stays next to the player of a tablet', (tester) async {
+      await pump(tester, page, platform: TargetPlatform.android);
+      container.read(currentChannelProvider.notifier).select(testChannel(1));
       await fail(tester, 1, PlaylistProblem.noAnswer);
-      expect(find.byType(SnackBar), findsNothing);
-      await fail(tester, 1, PlaylistProblem.noAnswer, isAsked: true);
       expect(find.byType(SnackBar), findsOneWidget);
+    });
+
+    testWidgets('does not wait behind other messages', (tester) async {
+      await pump(tester, page);
+      final messenger =
+          ScaffoldMessenger.of(tester.element(find.text('Page')));
+      await fail(tester, 1, PlaylistProblem.noAnswer);
+      messenger
+        ..showSnackBar(const SnackBar(content: Text('One')))
+        ..showSnackBar(const SnackBar(content: Text('Two')));
+      await fail(tester, 1, PlaylistProblem.server, isAsked: true);
+      expect(find.textContaining('The server reported'), findsOneWidget);
+      container.read(playlistProblemsProvider.notifier).clear(1);
+      await tester.pumpAndSettle();
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('offers nothing that cannot help', (tester) async {
+      await pump(tester, page);
+      await fail(tester, 1, PlaylistProblem.noLogin);
+      expect(find.byType(SnackBarAction), findsNothing);
+    });
+
+    testWidgets('leaves the settings in the sidebar free', (tester) async {
+      for (final (width, bar) in [
+        (1280.0, (320.0, 960.0)),
+        (1100.0, (230.0, 870.0)),
+        (800.0, (0.0, 800.0)),
+      ]) {
+        await pump(tester, page, size: Size(width, 800));
+        await fail(tester, 1, PlaylistProblem.noList);
+        // The bar itself, not the space around it.
+        final rect = tester.getRect(find
+            .descendant(
+              of: find.byType(SnackBar),
+              matching: find.byType(Material),
+            )
+            .first);
+        expect((rect.left, rect.right), bar, reason: '$width');
+        await tester.pumpWidget(const SizedBox());
+      }
     });
 
     testWidgets('fits on a small phone with large text', (tester) async {
@@ -365,6 +463,41 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('EXTM3U'), findsNothing);
+    });
+
+    testWidgets('says so even if it was closed before', (tester) async {
+      await pump(
+        tester,
+        Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => const AddPlaylistDialog(),
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      );
+      manager
+        ..hold = Completer<void>()
+        ..error = const NetworkException('No');
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      final fields = find.byType(TextField);
+      await tester.enterText(fields.at(0), 'Sports');
+      await tester.enterText(fields.at(1), 'http://tv.example/list.m3u');
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Add Playlist'));
+      await tester.pump();
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(AddPlaylistDialog), findsNothing);
+
+      manager.hold!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('“Sports” could not be loaded.'), findsOneWidget);
     });
   });
 }

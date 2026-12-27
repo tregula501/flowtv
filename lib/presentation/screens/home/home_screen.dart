@@ -15,7 +15,6 @@ import '../../providers/epg_provider.dart';
 import '../../providers/event_list_updater.dart';
 import '../../providers/guide_provider.dart';
 import '../../providers/player_provider.dart';
-import '../../providers/playlist_problem_provider.dart';
 import '../../providers/playlist_provider.dart';
 import '../../providers/today_provider.dart';
 import '../../providers/watch_controller.dart';
@@ -695,14 +694,11 @@ class _DateLine extends ConsumerWidget {
     final now = ref.watch(nowProvider);
     final updatedAt = ref.watch(
         activePlaylistProvider.select((playlist) => playlist?.lastRefresh));
-    final playlistId =
-        ref.watch(activePlaylistProvider.select((playlist) => playlist?.id));
-    final isFailed = ref.watch(playlistProblemsProvider
-        .select((problems) => problems.containsKey(playlistId)));
     final today = todayLabel(context, now);
-    if (isFailed) {
+    if (ref.watch(isActivePlaylistFailedProvider)) {
       return _DetailLine(
-        '$today, ',
+        // There would be no room left for what matters.
+        isShort ? '' : '$today, ',
         warning: updatedAt == null || isShort
             ? l10n.listUpdateFailed
             : l10n.listUpdateFailedSince(updatedAt.relativeTime),

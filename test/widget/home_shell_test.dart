@@ -796,6 +796,25 @@ void main() {
       expect(find.text('Sat, Dec 26, updated 2h ago'), findsOneWidget);
     });
 
+    testWidgets('says that also where there is less room', (tester) async {
+      for (final (home, size, shown) in [
+        (const HomeScreen(), _uprightTablet, 'update failed'),
+        (const MobileHomeScreen(), _phone, 'Sat, Dec 26, update failed'),
+      ]) {
+        final container = await _pump(tester, home, size: size);
+        if (size == _uprightTablet) {
+          container.read(currentChannelProvider.notifier).select(_espn);
+        }
+        container
+            .read(playlistProblemsProvider.notifier)
+            .set(1, PlaylistProblem.noAnswer);
+        await tester.pump();
+        await tester.pump();
+        expect(find.text(shown), findsOneWidget, reason: '$home');
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
     testGuide('shows every download, and the buttons keep the keyboard',
         (tester) async {
       final updater = _FakeUpdater();

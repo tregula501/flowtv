@@ -14,18 +14,25 @@ enum PlaylistProblem {
   /// page, for example, after the login in the address has expired.
   noList,
 
-  /// The login of an Xtream account was not accepted, or is not stored.
+  /// The login of an Xtream account was not accepted.
   login,
+
+  /// The app does not have the login of an Xtream account.
+  noLogin,
 
   /// A list without channels.
   empty,
+
+  tooLarge,
 
   other;
 
   factory PlaylistProblem.of(Object error) {
     if (error is! AppException) return other;
     if (error is LoginException) return login;
+    if (error is MissingLoginException) return noLogin;
     if (error is EmptyPlaylistException) return empty;
+    if (error is PlaylistTooLargeException) return tooLarge;
 
     final cause = error.originalError;
     if (cause is! DioException) {

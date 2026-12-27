@@ -391,14 +391,27 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen>
   }
 }
 
-/// The date next to the title of the Today tab.
+/// The date next to the title of the Today tab, and whether the games are out of
+/// date.
 class _Date extends ConsumerWidget {
   const _Date();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    return Text(
-      ref.watch(nowProvider.select((now) => todayLabel(context, now))),
+    final today =
+        ref.watch(nowProvider.select((now) => todayLabel(context, now)));
+    final isFailed = ref.watch(isActivePlaylistFailedProvider);
+    return Text.rich(
+      TextSpan(
+        text: isFailed ? '$today, ' : today,
+        children: [
+          if (isFailed)
+            TextSpan(
+              text: AppLocalizations.of(context)!.listUpdateFailed,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+        ],
+      ),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(color: FlowColors.of(context).muted, fontSize: 12),
