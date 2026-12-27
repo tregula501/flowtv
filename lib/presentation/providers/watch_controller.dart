@@ -114,10 +114,12 @@ class WatchController {
   /// Stop casting and carry on with the current channel on this device.
   Future<void> bringBack() async {
     final request = ++_request;
-    _cast.setPreparing(false);
+    // The TV takes a moment to let go. Until then its state is shown here.
+    _cast.setPreparing(_castState.isCasting);
     _castChannelId = null;
     if (_player.currentChannel == null) _player.setLoading(true);
     await _cast.disconnect();
+    if (request == _request) _cast.setPreparing(false);
     await Future.delayed(_releaseAfterCast);
 
     // The user may have closed the player or picked something else by now.

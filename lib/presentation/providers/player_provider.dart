@@ -979,7 +979,11 @@ class PlayerControllerNotifier extends Notifier<PlayerState> {
   Future<void> stop() async {
     final session = _beginSession();
     _prebuffer.cancelPrebuffering();
-    state = state.copyWith(isPrebuffering: false, bufferedDuration: Duration.zero);
+    state = state.copyWith(
+      isBuffering: false,
+      isPrebuffering: false,
+      bufferedDuration: Duration.zero,
+    );
     _retry.cancelRetry(_updateState);
     _filmPosition = Duration.zero;
     if (_currentChannel != null) _releasedAt = clock.now();

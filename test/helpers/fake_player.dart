@@ -122,19 +122,20 @@ class FakePlayer extends Fake implements Player {
   @override
   PlayerState get state => PlayerState(playing: _playing, position: _position);
 
+  /// Like the real ones, all but the errors only report a change.
   @override
   PlayerStream get stream => PlayerStream(
         const Stream.empty(),
-        _playingEvents.stream,
-        _completedEvents.stream,
-        _positionEvents.stream,
-        _durationEvents.stream,
+        _playingEvents.stream.distinct(),
+        _completedEvents.stream.distinct(),
+        _positionEvents.stream.distinct(),
+        _durationEvents.stream.distinct(),
         const Stream.empty(),
         const Stream.empty(),
         const Stream.empty(),
-        _bufferingEvents.stream,
+        _bufferingEvents.stream.distinct(),
         const Stream.empty(),
-        _bufferEvents.stream,
+        _bufferEvents.stream.distinct(),
         const Stream.empty(),
         const Stream.empty(),
         const Stream.empty(),
@@ -157,6 +158,7 @@ class FakePlayer extends Fake implements Player {
     final url = (playable as Media).uri;
     calls.add('open $url');
     _reset();
+    _completedEvents.add(false);
     current = url;
     startedAt.add(playable.start ?? Duration.zero);
     _position = startedAt.last;

@@ -83,9 +83,13 @@ class _FakeCast extends CastControllerNotifier {
     return connected;
   }
 
+  /// How long the TV takes to let go.
+  Duration endDelay = Duration.zero;
+
   @override
   Future<void> disconnect() async {
     log.add('disconnect');
+    if (endDelay > Duration.zero) await Future<void>.delayed(endDelay);
     setConnected(false);
   }
 
@@ -438,6 +442,28 @@ void main() {
     });
   });
 
+  test('the cast shows that it is being stopped until the TV lets go', () {
+    run((async, watch, tv, container) {
+      CastState cast() => container.read(castControllerProvider);
+      tv
+        ..setConnected(true)
+        ..endDelay = const Duration(seconds: 3);
+      watch.watch(a);
+      async.elapse(const Duration(seconds: 1));
+      expect(cast().playbackState, CastPlaybackState.playing);
+
+      watch.bringBack();
+      async.elapse(const Duration(milliseconds: 2900));
+      expect(cast().isCasting, isTrue, reason: 'Play has to stay blocked');
+      expect(cast().playbackState, CastPlaybackState.loading);
+      async.elapse(const Duration(milliseconds: 2000));
+      expect(cast().isCasting, isFalse);
+      expect(log, ['cast C1', 'disconnect']);
+      async.elapse(const Duration(milliseconds: 200));
+      expect(log.last, 'play C1');
+    });
+  });
+
   group('the player after stopping the cast', () {
     PlayerState player(ProviderContainer container) =>
         container.read(playerControllerProvider);
@@ -519,10 +545,14 @@ void main() {
         players.alive.add(a.streamUrl);
         watch.watch(a);
         async.elapse(const Duration(seconds: 1));
-        tv.setConnected(true);
+        tv
+          ..setConnected(true)
+          ..endDelay = const Duration(seconds: 1);
         watch.bringBack();
         async.flushMicrotasks();
         expect(player(container).isBuffering, isFalse);
+        expect(container.read(castControllerProvider).isCasting, isFalse,
+            reason: 'nothing may cover the picture');
         async.elapse(const Duration(seconds: 10));
         expect(players.created.single.opened, ['1']);
         container.read(playerControllerProvider.notifier).stop();
