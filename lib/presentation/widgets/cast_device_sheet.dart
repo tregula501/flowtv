@@ -4,7 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/datasources/local/drift/app_database.dart' show Channel;
 import '../../l10n/app_localizations.dart';
 import '../providers/cast_provider.dart';
-import '../providers/player_provider.dart';
+import '../providers/watch_controller.dart';
 
 /// Shared Chromecast device selection bottom-sheet.
 ///
@@ -24,7 +24,7 @@ class CastDeviceSheet extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
     final castState = ref.watch(castControllerProvider);
-    final castNotifier = ref.read(castControllerProvider.notifier);
+    final watchController = ref.read(watchControllerProvider);
 
     return Padding(
       padding: const EdgeInsets.all(16),
@@ -101,56 +101,18 @@ class CastDeviceSheet extends ConsumerWidget {
                   ),
                   // Cast current channel button
                   ElevatedButton(
-                    onPressed: () async {
-                      try {
-                        // Stop local player and wait for IPTV server to release the connection
-                        await ref.read(playerControllerProvider.notifier).stop();
-                        await Future.delayed(const Duration(seconds: 4));
-                        if (!context.mounted) return;
-                        final success = await castNotifier.castMedia(
-                          url: channel.streamUrl,
-                          title: channel.name,
-                          subtitle: channel.group,
-                          imageUrl: channel.logoUrl,
-                        );
-                        if (context.mounted) {
-                          if (success) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(l10n.castingTo(
-                                    channel.name,
-                                    castState.connectedDevice!.name)),
-                                backgroundColor: Colors.green,
-                              ),
-                            );
-                            onClose();
-                          } else {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(l10n.connectedButPlaybackFailed),
-                                backgroundColor: Colors.orange,
-                              ),
-                            );
-                          }
-                        }
-                      } catch (e) {
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(l10n.castFailed(e.toString())),
-                              backgroundColor: Colors.red,
-                            ),
-                          );
-                        }
-                      }
+                    onPressed: () {
+                      onClose();
+                      watchController.moveToTv(channel);
                     },
                     child: Text(l10n.cast),
                   ),
                   const SizedBox(width: 8),
                   // Disconnect button
                   TextButton(
-                    onPressed: () async {
-                      await castNotifier.disconnect();
+                    onPressed: () {
+                      onClose();
+                      watchController.bringBack();
                     },
                     child: Text(l10n.disconnect),
                   ),
@@ -206,73 +168,35 @@ class CastDeviceSheet extends ConsumerWidget {
                     trailing: isConnected
                         ? const Icon(Icons.check, color: Colors.blue)
                         : null,
-                    onTap: () async {
-                      if (!isConnected) {
-                        try {
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
+                    onTap: isConnected
+                        ? null
+                        : () async {
+                            final messenger = ScaffoldMessenger.of(context);
+                            messenger.showSnackBar(
                               SnackBar(
                                 content: Text(l10n.connectingTo(device.name)),
                                 duration: const Duration(seconds: 2),
                               ),
                             );
-                          }
 
-                          final success = await castNotifier.connect(device);
-                          if (success && context.mounted) {
-                            // Stop local player and wait for IPTV server to release the connection
-                            await ref
-                                .read(playerControllerProvider.notifier)
-                                .stop();
-                            await Future.delayed(const Duration(seconds: 4));
-                            if (!context.mounted) return;
-
-                            final castSuccess = await castNotifier.castMedia(
-                              url: channel.streamUrl,
-                              title: channel.name,
-                              subtitle: channel.group,
-                              imageUrl: channel.logoUrl,
+                            final connected = await watchController.connect(
+                              device,
+                              // From here the player shows how it is doing.
+                              onConnected: () {
+                                if (context.mounted) onClose();
+                              },
                             );
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context)
-                                  .hideCurrentSnackBar();
-                              ScaffoldMessenger.of(context).showSnackBar(
+                            messenger.hideCurrentSnackBar();
+                            if (!connected) {
+                              messenger.showSnackBar(
                                 SnackBar(
-                                  content: Text(
-                                    castSuccess
-                                        ? l10n.castingTo(
-                                            channel.name, device.name)
-                                        : l10n.connectedButPlaybackFailed,
-                                  ),
-                                  backgroundColor:
-                                      castSuccess ? Colors.green : Colors.orange,
+                                  content:
+                                      Text(l10n.failedToConnect(device.name)),
+                                  backgroundColor: Colors.red,
                                 ),
                               );
-                              onClose();
                             }
-                          } else if (context.mounted) {
-                            ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                    l10n.failedToConnect(device.name)),
-                                backgroundColor: Colors.red,
-                              ),
-                            );
-                          }
-                        } catch (e) {
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(l10n.castError(e.toString())),
-                                backgroundColor: Colors.red,
-                              ),
-                            );
-                          }
-                        }
-                      }
-                    },
+                          },
                   );
                 },
               ),
@@ -287,8 +211,10 @@ class CastDeviceSheet extends ConsumerWidget {
 
 /// Helper to show the cast device sheet from anywhere.
 void showCastSheet(BuildContext context, WidgetRef ref, Channel channel) {
-  ref.read(castControllerProvider.notifier).startDiscovery();
-  showModalBottomSheet(
+  // Read now: whatever opened the sheet may be gone when it closes.
+  final cast = ref.read(castControllerProvider.notifier);
+  cast.startDiscovery();
+  showModalBottomSheet<void>(
     context: context,
     backgroundColor: Colors.grey.shade900,
     shape: const RoundedRectangleBorder(
@@ -296,10 +222,7 @@ void showCastSheet(BuildContext context, WidgetRef ref, Channel channel) {
     ),
     builder: (context) => CastDeviceSheet(
       channel: channel,
-      onClose: () {
-        ref.read(castControllerProvider.notifier).stopDiscovery();
-        Navigator.pop(context);
-      },
+      onClose: () => Navigator.pop(context),
     ),
-  );
+  ).whenComplete(cast.stopDiscovery);
 }

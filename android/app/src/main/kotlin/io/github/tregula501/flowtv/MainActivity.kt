@@ -12,6 +12,13 @@ class MainActivity : FlutterActivity() {
         private const val CAST_FOREGROUND_CHANNEL = "flowtv/cast_foreground"
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        // The stream for the TV is served from Dart. Without it the service
+        // would only hold its locks and show a notification that is not true.
+        stopService(Intent(this, CastForegroundService::class.java))
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 

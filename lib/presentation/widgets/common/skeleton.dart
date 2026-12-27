@@ -1,12 +1,15 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 import 'package:shimmer/shimmer.dart';
 
+import '../../../core/themes/flow_colors.dart';
 import '../../../core/themes/motion.dart';
 
 /// Shimmer skeleton primitives shared across loading states.
 ///
 /// These replace bare `CircularProgressIndicator`s with placeholders shaped like
-/// the real content, so startup/refresh feels instant. Pure presentation — they
+/// the real content, so startup/refresh feels instant. Pure presentation: they
 /// render behind existing `isLoading` guards and never read playback state.
 ///
 /// Under reduced-motion the shimmer sweep is suppressed (a static grey block is
@@ -29,13 +32,12 @@ class ShimmerBox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     return Container(
       width: width,
       height: height,
       margin: margin,
       decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest,
+        color: FlowColors.of(context).cardBorder,
         borderRadius: BorderRadius.circular(borderRadius),
       ),
     );
@@ -52,20 +54,36 @@ class Skeleton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (context.reduceMotion) return child;
-    final scheme = Theme.of(context).colorScheme;
+    final colors = FlowColors.of(context);
     return Shimmer.fromColors(
-      baseColor: scheme.surfaceContainerHighest,
+      baseColor: colors.cardBorder,
+      // Lighter in the dark theme, darker in the light one: a light sweep would
+      // melt into the page there.
       highlightColor:
-          Color.lerp(scheme.surfaceContainerHighest, scheme.surface, 0.6) ??
-              scheme.surface,
+          Color.lerp(colors.cardBorder, colors.controlBorder, 0.6)!,
       period: const Duration(milliseconds: 1400),
       child: child,
     );
   }
 }
 
-/// A grid of channel-tile-shaped placeholders matching ChannelGrid's layout
-/// (200px max extent, 1.2 aspect). Drop in behind the channel-list loading guard.
+/// How the tiles of the channel grid are laid out. They get higher when the user
+/// has made texts larger, and much wider: start times must not be cut off.
+SliverGridDelegate channelGridDelegate(BuildContext context) {
+  final scaler = MediaQuery.textScalerOf(context);
+  final enlargement = max(0, scaler.scale(14) / 14 - 1);
+  // An event has a line for the league, two for the teams, two at the bottom.
+  final lines = scaler.scale(12) + 2 * scaler.scale(15) + 2 * scaler.scale(14);
+  return SliverGridDelegateWithMaxCrossAxisExtent(
+    maxCrossAxisExtent: 200 + 400.0 * enlargement,
+    mainAxisExtent: 52 + lines * 1.35,
+    crossAxisSpacing: 12,
+    mainAxisSpacing: 12,
+  );
+}
+
+/// A grid of channel-tile-shaped placeholders matching ChannelGrid's layout.
+/// Drop in behind the channel-list loading guard.
 class SkeletonChannelGrid extends StatelessWidget {
   const SkeletonChannelGrid({super.key, this.itemCount = 12});
 
@@ -77,12 +95,7 @@ class SkeletonChannelGrid extends StatelessWidget {
       child: GridView.builder(
         padding: const EdgeInsets.all(16),
         physics: const NeverScrollableScrollPhysics(),
-        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-          maxCrossAxisExtent: 200,
-          childAspectRatio: 1.2,
-          crossAxisSpacing: 12,
-          mainAxisSpacing: 12,
-        ),
+        gridDelegate: channelGridDelegate(context),
         itemCount: itemCount,
         itemBuilder: (context, index) =>
             const ShimmerBox(borderRadius: 12),
@@ -145,7 +158,7 @@ class SkeletonList extends StatelessWidget {
   }
 }
 
-/// A fade-in shimmer placeholder sized to fill its parent — for use as a
+/// A fade-in shimmer placeholder sized to fill its parent, for use as a
 /// `CachedNetworkImage` placeholder so logos shimmer instead of popping in.
 class ShimmerLogoPlaceholder extends StatelessWidget {
   const ShimmerLogoPlaceholder({super.key, this.borderRadius = 8});

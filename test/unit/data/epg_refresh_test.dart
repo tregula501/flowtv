@@ -7,6 +7,7 @@ import 'package:flowtv/data/datasources/local/drift/app_database.dart';
 import 'package:flowtv/data/repositories/epg_repository.dart';
 import 'package:flowtv/presentation/providers/epg_provider.dart';
 import 'package:flowtv/presentation/providers/playlist_provider.dart';
+import 'package:flowtv/presentation/providers/today_provider.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -212,6 +213,20 @@ void main() {
       expect(repository.fetched.last, 'http://example.test/b.xml');
     });
 
+    test('the guide on the screen is read again at once', () async {
+      await addPlaylist('a', epgUpdatedAt: DateTime.now());
+      await launch();
+      final before = container.read(guideChangesProvider);
+      // Not after the time that has to pass when it changes by itself.
+      await container.read(epgManagerProvider).fetchEpg();
+      expect(container.read(guideChangesProvider), before + 1);
+
+      repository.error = const SocketException('down');
+      await expectLater(container.read(epgManagerProvider).fetchEpg(),
+          throwsA(isA<SocketException>()));
+      expect(container.read(guideChangesProvider), before + 1);
+    });
+
     test('two requests share one download', () async {
       await addPlaylist('a', epgUpdatedAt: DateTime.now());
       await launch();
@@ -221,7 +236,8 @@ void main() {
     });
   });
 
-  test('stores only the guide of listed channels and drops the rest', () async {
+  /// Download a guide with these [programmes] and store it.
+  Future<EpgImport> import(List<String> programmes) async {
     TestWidgetsFlutterBinding.ensureInitialized();
     HttpOverrides.global = null;
     final temp = await Directory.systemTemp.createTemp('epg_store_test');
@@ -231,16 +247,26 @@ void main() {
             const MethodChannel('plugins.flutter.io/path_provider'),
             (_) async => temp.path);
 
-    String programme(String channel, String title) =>
-        '<programme channel="$channel" start="20300101100000 +0000" '
-        'stop="20300101110000 +0000"><title>$title</title></programme>';
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
     server.listen((request) => request.response
-      ..add(utf8.encode('<tv>${programme('espn', 'Football')}'
-          '${programme('unknown', 'Nobody has this')}</tv>'))
+      ..add(utf8.encode('<tv>${programmes.join()}</tv>'))
       ..close());
+    final result = await EpgRepository()
+        .fetchAndStoreEpg('http://127.0.0.1:${server.port}/guide');
+    expect(temp.listSync(), isEmpty, reason: 'the download must be deleted');
+    return result;
+  }
 
+  /// On the first of January 2030, from and to an hour and a minute: "1030".
+  String programme(String channel, String title, String from, String to) =>
+      '<programme channel="$channel" start="20300101${from}00 +0000" '
+      'stop="20300101${to}00 +0000"><title>$title</title></programme>';
+
+  DateTime at(int hour, [int minute = 0]) =>
+      DateTime.utc(2030, 1, 1, hour, minute).toLocal();
+
+  test('stores only the guide of listed channels and drops the rest', () async {
     final playlistId = await addPlaylist('a');
     await db.into(db.channels).insert(ChannelsCompanion.insert(
         playlistId: playlistId,
@@ -254,13 +280,98 @@ void main() {
         startTime: DateTime(2030),
         endTime: DateTime(2030, 1, 2)));
 
-    final result = await EpgRepository()
-        .fetchAndStoreEpg('http://127.0.0.1:${server.port}/guide');
+    final result = await import([
+      programme('espn', 'Football', '1000', '1100'),
+      programme('unknown', 'Nobody has this', '1000', '1100'),
+    ]);
 
     expect(result.programs, 1);
     expect(result.epgIds, {'espn'});
     expect((await db.select(db.epgPrograms).get()).map((p) => p.title),
         ['Football']);
-    expect(temp.listSync(), isEmpty, reason: 'the download must be deleted');
+  });
+
+  test('a program that has moved is not on twice', () async {
+    final playlistId = await addPlaylist('a');
+    for (final station in ['one', 'two']) {
+      await db.into(db.channels).insert(ChannelsCompanion.insert(
+          playlistId: playlistId,
+          name: station,
+          streamUrl: 'http://h/$station',
+          epgId: Value(station)));
+    }
+    Future<List<String>> stored(String station) async => [
+          for (final program in await (db.select(db.epgPrograms)
+                ..where((t) => t.channelId.equals(station))
+                ..orderBy([(t) => OrderingTerm.asc(t.startTime)]))
+              .get())
+            program.title,
+        ];
+
+    await import([
+      programme('one', 'Earlier', '0800', '0900'),
+      programme('one', 'Long show', '0900', '1100'),
+      programme('one', 'Game', '1100', '1400'),
+      programme('one', 'News', '1400', '1500'),
+      programme('one', 'Late show', '1500', '1600'),
+      programme('two', 'Game', '1100', '1400'),
+    ]);
+    final kept = await (db.select(db.epgPrograms)
+          ..where((t) => t.title.equals('News')))
+        .getSingle();
+
+    // The game begins later, and the guide is shorter than the last one.
+    await import([
+      programme('one', 'Other show', '1000', '1110'),
+      programme('one', 'Game', '1110', '1400'),
+      programme('one', 'News at 2', '1400', '1500'),
+      programme('one', 'Backwards', '1450', '1430'),
+    ]);
+    expect(await stored('one'),
+        ['Earlier', 'Other show', 'Game', 'News at 2', 'Late show']);
+    // It says nothing about this station.
+    expect(await stored('two'), ['Game']);
+    // The same row, or everything on the screen would be another program.
+    final news = await (db.select(db.epgPrograms)
+          ..where((t) => t.id.equals(kept.id)))
+        .getSingle();
+    expect(news.title, 'News at 2');
+  });
+
+  test('reads the programs between two times', () async {
+    Future<void> add(String station, String title, DateTime from, DateTime to) =>
+        db.into(db.epgPrograms).insert(EpgProgramsCompanion.insert(
+            channelId: station, title: title, startTime: from, endTime: to));
+    await add('two', 'Later', at(12), at(13));
+    await add('two', 'First', at(11), at(12));
+    await add('one', 'Until the start', at(9), at(10));
+    await add('one', 'Before and after', at(9, 30), at(15));
+    await add('one', 'From the end', at(13), at(14));
+    await add('one', 'Backwards', at(12), at(11));
+    await add('one', 'Nothing', at(12, 30), at(12, 30));
+
+    final repository = EpgRepository();
+    Map<String, List<String>> titles(Map<String, List<EpgProgram>> programs) =>
+        programs.map((station, listed) =>
+            MapEntry(station, [for (final program in listed) program.title]));
+    expect(titles(await repository.getProgramsForTimeRange(at(10), at(13))), {
+      'one': ['Before and after'],
+      'two': ['First', 'Later'],
+    });
+    expect(
+        titles(await repository.getProgramsForTimeRange(at(10), at(13),
+            atLeast: const Duration(minutes: 61))),
+        {
+          'one': ['Before and after'],
+        });
+
+    final coverage = await repository.getCoverage(at(13));
+    expect(coverage.keys, ['one']);
+    expect(coverage['one']!.until, at(15));
+    expect(
+        (await repository.getCoverage(at(11, 30)))
+            .map((station, guide) => MapEntry(station, guide.until)),
+        {'one': at(15), 'two': at(13)});
+    expect(await repository.getCoverage(at(20)), isEmpty);
   });
 }

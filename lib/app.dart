@@ -8,13 +8,19 @@ import 'core/themes/app_theme.dart';
 import 'core/themes/motion.dart';
 import 'core/utils/logger.dart';
 import 'l10n/app_localizations.dart';
+import 'presentation/providers/cast_provider.dart';
+import 'presentation/providers/channel_panel_provider.dart';
 import 'presentation/providers/channel_provider.dart';
 import 'presentation/providers/theme_provider.dart';
 import 'presentation/providers/epg_provider.dart';
+import 'presentation/providers/event_list_updater.dart';
+import 'presentation/providers/multiview_provider.dart';
 import 'presentation/providers/player_provider.dart';
 import 'presentation/providers/connectivity_provider.dart';
 import 'presentation/providers/playlist_provider.dart';
+import 'presentation/providers/today_provider.dart';
 import 'presentation/screens/home/home_screen.dart';
+import 'presentation/screens/home/home_shared.dart';
 import 'presentation/screens/home/mobile_home_screen.dart';
 
 class FlowTVApp extends ConsumerStatefulWidget {
@@ -30,11 +36,13 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
 
   // Kept here because ref cannot be used in dispose.
   late final EpgManager _epgManager;
+  late final EventListUpdater _eventListUpdater;
 
   @override
   void initState() {
     super.initState();
     _epgManager = ref.read(epgManagerProvider);
+    _eventListUpdater = ref.read(eventListUpdaterProvider)..start();
     WidgetsBinding.instance.addObserver(this);
     // Override Flutter's default red error screen with a user-friendly one
     ErrorWidget.builder = (FlutterErrorDetails details) {
@@ -79,6 +87,7 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
     WidgetsBinding.instance.removeObserver(this);
     // Stop EPG auto-refresh when app closes
     _epgManager.stopAutoRefresh();
+    _eventListUpdater.stop();
     super.dispose();
   }
 
@@ -116,6 +125,8 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
     } catch (e) {
       AppLogger.error('Refresh-on-launch failed: $e');
     }
+    // Names of games are out of date long before the list is.
+    if (mounted) await _eventListUpdater.updateIfStale();
   }
 
   /// Auto-refresh any active playlist that has 0 channels.
@@ -140,6 +151,11 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      ref.read(nowProvider.notifier).update();
+      _eventListUpdater.updateIfStale();
+    }
+
     // Only manage lifecycle on mobile — desktop users expect playback to continue
     if (!Platform.isAndroid && !Platform.isIOS) return;
 
@@ -202,45 +218,11 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
     if (!Platform.isAndroid && !Platform.isIOS) {
       return const HomeScreen();
     }
-    // On mobile, use shortestSide so phones always stay on the mobile UI
-    // (even in landscape) while tablets/foldables get the desktop layout.
-    final home = Builder(
-      builder: (context) {
-        final shortestSide = MediaQuery.of(context).size.shortestSide;
-        if (shortestSide >= 600) {
-          return const HomeScreen();
-        }
-        return const MobileHomeScreen();
-      },
-    );
-
-    if (!Platform.isAndroid) return home;
-
     // Android: exiting while a video texture is alive crashes in the engine —
     // ImageReaderSurfaceProducer delivers leftover frames after FlutterJNI
-    // detaches (flutter/flutter#188300). Intercept back-at-root, release the
-    // native player (and its texture) first, then finish the activity.
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        // The players are conditional builds, not routes, so back has to undo
-        // them here, one step at a time: fullscreen, then the player, then
-        // the app.
-        if (ref.read(playerControllerProvider).isFullscreen) {
-          ref.read(playerControllerProvider.notifier).setFullscreen(false);
-          return;
-        }
-        final currentChannel = ref.read(currentChannelProvider);
-        if (currentChannel != null) {
-          ref.read(playerControllerProvider.notifier).stop();
-          ref.read(currentChannelProvider.notifier).select(null);
-          return;
-        }
-        _exitAfterPlayerShutdown();
-      },
-      child: home,
-    );
+    // detaches (flutter/flutter#188300). Release the native player (and its
+    // texture) first, then finish the activity.
+    return TouchHome(onExit: _exitAfterPlayerShutdown);
   }
 
   bool _exiting = false;
@@ -249,15 +231,76 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
     if (_exiting) return;
     _exiting = true;
     try {
-      await ref
-          .read(playerControllerProvider.notifier)
-          .shutdownForExit()
-          .timeout(const Duration(seconds: 2));
+      // The TV is fed from this app, and stays connected without it.
+      if (ref.read(castControllerProvider).isConnected) {
+        await ref
+            .read(castControllerProvider.notifier)
+            .disconnect()
+            .timeout(const Duration(seconds: 4));
+      }
+    } catch (e) {
+      AppLogger.warning('Ending the cast on exit failed: $e');
+    }
+    try {
+      await Future.wait([
+        ref.read(playerControllerProvider.notifier).shutdownForExit(),
+        // Multi-view may have been closed only a moment ago.
+        ref.read(multiViewControllerProvider.notifier).disposeAllPlayers(),
+      ]).timeout(const Duration(seconds: 2));
     } catch (e) {
       // Never block exit on cleanup.
       AppLogger.warning('Player shutdown on exit failed: $e');
     }
     await SystemNavigator.pop();
+  }
+}
+
+/// The home screen of phones and tablets, with their back button.
+class TouchHome extends ConsumerStatefulWidget {
+  const TouchHome({super.key, required this.onExit});
+
+  /// Called when back is pressed and there is nothing left to close.
+  final VoidCallback onExit;
+
+  @override
+  ConsumerState<TouchHome> createState() => _TouchHomeState();
+}
+
+class _TouchHomeState extends ConsumerState<TouchHome> {
+  final _home = GlobalKey<HomeSearch>();
+
+  /// The search and the players are no routes, so back has to undo them here, one
+  /// step at a time. Next to the player of a tablet the search comes first:
+  /// closing it interrupts nothing. Returns whether there was anything to undo.
+  bool _goBack() {
+    final player = ref.read(playerControllerProvider.notifier);
+    if (ref.read(channelPanelOpenProvider)) {
+      ref.read(channelPanelOpenProvider.notifier).close();
+      return true;
+    }
+    if (ref.read(playerControllerProvider).isFullscreen) {
+      player.setFullscreen(false);
+      return true;
+    }
+    if (_home.currentState?.closeSearch() ?? false) return true;
+    if (ref.read(currentChannelProvider) == null) return false;
+    player.stop();
+    ref.read(currentChannelProvider.notifier).select(null);
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // The shortest side, so phones always stay on the mobile UI (even in
+    // landscape) while tablets/foldables get the desktop layout.
+    final isPhone = MediaQuery.sizeOf(context).shortestSide < 600;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !_goBack()) widget.onExit();
+      },
+      child: isPhone ? MobileHomeScreen(key: _home) : HomeScreen(key: _home),
+    );
   }
 }
 
