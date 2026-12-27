@@ -1,33 +1,37 @@
-import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
-import '../../../data/datasources/local/drift/app_database.dart' show Channel;
-import '../../providers/playlist_provider.dart';
+import '../../../core/extensions/datetime_extensions.dart';
+import '../../../core/themes/flow_colors.dart';
+import '../../../l10n/app_localizations.dart';
 import '../../providers/cast_provider.dart';
+import '../../providers/channel_panel_provider.dart';
 import '../../providers/channel_provider.dart';
-import '../../providers/watch_controller.dart';
+import '../../providers/epg_provider.dart';
+import '../../providers/event_list_updater.dart';
+import '../../providers/guide_provider.dart';
 import '../../providers/player_provider.dart';
+import '../../providers/playlist_provider.dart';
+import '../../providers/today_provider.dart';
+import '../../providers/watch_controller.dart';
+import '../../widgets/add_playlist_dialog.dart';
 import '../../widgets/category_sidebar.dart';
 import '../../widgets/channel_grid.dart';
-import '../../widgets/channel_letter_avatar.dart';
-import '../../widgets/add_playlist_dialog.dart';
-import '../player/player_screen.dart';
-import '../player/fullscreen_player_screen.dart';
-import '../epg_guide/epg_guide_screen.dart';
-import '../multiview/multiview_screen.dart';
-import '../settings/settings_screen.dart';
-import '../../../core/constants/app_constants.dart';
-import '../../../core/navigation/transitions.dart';
-import '../../widgets/common/entrance.dart';
-import '../../widgets/common/skeleton.dart';
 import '../../widgets/common/app_error_view.dart';
-import '../../../l10n/app_localizations.dart';
+import '../../widgets/common/press_shield.dart';
+import '../../widgets/common/entrance.dart';
+import '../../widgets/today/search_results.dart';
+import '../player/fullscreen_player_screen.dart';
+import '../player/player_screen.dart';
+import 'guide_view.dart';
+import 'home_shared.dart';
+import 'today_view.dart';
 
+/// The home screen of PCs and tablets: sidebar, what was picked there, player.
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
 
@@ -35,340 +39,271 @@ class HomeScreen extends ConsumerStatefulWidget {
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends ConsumerState<HomeScreen> {
-  final _searchController = TextEditingController();
-  final _focusNode = FocusNode();
-  final _keyboardFocusNode = FocusNode();
+class _HomeScreenState extends ConsumerState<HomeScreen> with HomeSearch {
+  static const double _minPlayerWidth = 360;
+  static const double _maxPlayerWidth = 560;
 
-  // Resizable player panel width
-  double _playerPanelWidth = AppConstants.defaultPlayerPanelWidth;
-  static const double _minPlayerWidth = AppConstants.minPlayerWidth;
-  static const double _maxPlayerWidth = AppConstants.maxPlayerWidth;
-  bool _hasInitializedPlayerWidth = false;
+  /// Of the column in the middle. Below the first one the sidebar makes room,
+  /// below the second one the player does.
+  static const double _comfortableWidth = 440;
+  static const double _minWidth = 300;
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (!_hasInitializedPlayerWidth) {
-      _hasInitializedPlayerWidth = true;
-      final screenWidth = MediaQuery.of(context).size.width;
-      _playerPanelWidth = (screenWidth * 0.35).clamp(_minPlayerWidth, _maxPlayerWidth);
-    }
-  }
+  /// Has the keyboard whenever nothing else on the page has it. Tab skips it:
+  /// there is nothing to see or to press.
+  final _pageFocus = FocusNode(debugLabel: 'Home', skipTraversal: true);
+
+  /// The width the user has given the player, if any.
+  double? _chosenPlayerWidth;
 
   @override
   void dispose() {
-    _searchController.dispose();
-    _focusNode.dispose();
-    _keyboardFocusNode.dispose();
+    _pageFocus.dispose();
     super.dispose();
   }
 
-  void _handleKeyEvent(KeyEvent event) {
-    if (event is! KeyDownEvent) return;
+  @override
+  bool closeSearch() {
+    if (!searchFocus.hasFocus && searchController.text.isEmpty) return false;
+    clearSearch();
+    _pageFocus.requestFocus();
+    return true;
+  }
 
-    final isCtrl = HardwareKeyboard.instance.isControlPressed;
+  /// To be called when there is no picture on this page any more. Otherwise the
+  /// next one, maybe much later, would start in fullscreen.
+  void _leaveFullscreen() {
+    if (ref.read(playerControllerProvider).isFullscreen) {
+      ref.read(playerControllerProvider.notifier).setFullscreen(false);
+    }
+  }
 
-    // Ctrl+F: focus search bar (always active)
-    if (isCtrl && event.logicalKey == LogicalKeyboardKey.keyF) {
-      _focusNode.requestFocus();
-      return;
+  /// When a text field gives up the keyboard, it goes to the route above this
+  /// page, where no shortcut would work.
+  void _onFocusChange(bool hasFocus) {
+    if (!hasFocus && (_pageFocus.enclosingScope?.hasPrimaryFocus ?? false)) {
+      _pageFocus.requestFocus();
+    }
+  }
+
+  KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    return _press(event.logicalKey)
+        ? KeyEventResult.handled
+        : KeyEventResult.ignored;
+  }
+
+  /// Returns whether [key] does something here.
+  bool _press(LogicalKeyboardKey key) {
+    final keyboard = HardwareKeyboard.instance;
+    final hasChannel = ref.read(currentChannelProvider) != null;
+    final isCasting = ref.read(castControllerProvider).isCasting;
+    final player = ref.read(playerControllerProvider.notifier);
+    final isFullscreen = ref.read(playerControllerProvider).isFullscreen;
+    final channelPanel = ref.read(channelPanelOpenProvider.notifier);
+
+    if (keyboard.isControlPressed && key == LogicalKeyboardKey.keyF) {
+      // Behind the fullscreen video there is no field.
+      if (searchFocus.parent == null) return false;
+      searchFocus.requestFocus();
+      searchController.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: searchController.text.length,
+      );
+      return true;
     }
 
-    // ESC: exit fullscreen (always active)
-    if (event.logicalKey == LogicalKeyboardKey.escape) {
-      final isFullscreen = ref.read(playerControllerProvider).isFullscreen;
-      if (isFullscreen) {
-        ref.read(playerControllerProvider.notifier).setFullscreen(false);
+    if (key == LogicalKeyboardKey.escape) {
+      if (searchFocus.hasFocus) {
+        closeSearch();
+      } else if (!isFullscreen) {
+        return false;
+      } else if (ref.read(channelPanelOpenProvider)) {
+        channelPanel.close();
+      } else {
+        player.setFullscreen(false);
       }
-      return;
+      return true;
     }
 
-    // Skip single-key shortcuts when search is focused or Ctrl is held
-    if (_focusNode.hasFocus || isCtrl) return;
+    // What is typed into the field is not meant for the player, and neither is
+    // Ctrl+A.
+    if (searchFocus.hasFocus ||
+        keyboard.isControlPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed ||
+        !hasChannel) {
+      return false;
+    }
 
-    final currentChannel = ref.read(currentChannelProvider);
-    if (currentChannel == null) return;
+    if (key == LogicalKeyboardKey.backspace) {
+      final previous = ref.read(previousChannelProvider);
+      if (previous == null) return false;
+      ref.read(watchControllerProvider).watch(previous);
+      return true;
+    }
 
     // These are for the player on this device. While casting, Space would open
     // the channel here as well and take the connection away from the TV.
-    if (ref.read(castControllerProvider).isCasting) return;
+    if (isCasting) return false;
 
-    switch (event.logicalKey) {
+    switch (key) {
       case LogicalKeyboardKey.keyF:
-        ref.read(playerControllerProvider.notifier).toggleFullscreen();
-      case LogicalKeyboardKey.space:
-        ref.read(playerControllerProvider.notifier).playPause();
+        player.toggleFullscreen();
+      case LogicalKeyboardKey.keyC when isFullscreen:
+        channelPanel.toggle();
+      // A button that was reached with Tab wants to be pressed by it.
+      case LogicalKeyboardKey.space when !_isOnButton:
+        player.playPause();
       case LogicalKeyboardKey.keyA:
-        ref.read(playerControllerProvider.notifier).cycleAspectRatio();
+        player.cycleAspectRatio();
       case LogicalKeyboardKey.keyM:
-        ref.read(playerControllerProvider.notifier).toggleMute();
+        player.toggleMute();
       case LogicalKeyboardKey.keyP:
-        ref.read(playerControllerProvider.notifier).togglePiPMode();
+        player.togglePiPMode();
       default:
-        break;
+        return false;
     }
+    return true;
+  }
+
+  bool get _isOnButton {
+    final focused = FocusManager.instance.primaryFocus?.context;
+    return focused != null && Actions.maybeFind<ActivateIntent>(focused) != null;
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    final playlistsAsync = ref.watch(playlistsProvider);
-    final currentChannel = ref.watch(currentChannelProvider);
+    final playlists = ref.watch(playlistsProvider);
+    final hasChannel =
+        ref.watch(currentChannelProvider.select((channel) => channel != null));
+    // Only the display mode: the player state changes several times a second.
+    final isFullscreen =
+        ref.watch(playerControllerProvider.select((s) => s.isFullscreen));
+    final isPiPMode =
+        ref.watch(playerControllerProvider.select((s) => s.isPiPMode));
+    final isCasting =
+        ref.watch(castControllerProvider.select((s) => s.isCasting));
 
-    // App-bar title shows the selected category — the playlist name is
-    // already displayed in the sidebar header, so repeating it here just
-    // duplicated it and crowded out the search bar.
-    final selectedGroup = ref.watch(selectedGroupProvider);
-    final String gridTitle;
-    if (selectedGroup == null) {
-      gridTitle = l10n.allChannels;
-    } else if (selectedGroup == favoritesFilterKey) {
-      gridTitle = l10n.favorites;
-    } else {
-      gridTitle = selectedGroup;
-    }
-    // Only watch the display-mode fields to avoid rebuilds on every player tick
-    final isFullscreen = ref.watch(playerControllerProvider.select((s) => s.isFullscreen));
-    final isPiPMode = ref.watch(playerControllerProvider.select((s) => s.isPiPMode));
+    ref.listen(castControllerProvider.select((s) => s.isCasting),
+        (_, isCasting) {
+      if (isCasting) _leaveFullscreen();
+    });
+    ref.listen(currentChannelProvider, (_, channel) {
+      if (channel == null) _leaveFullscreen();
+    });
 
-    // Take the keyboard back from the search box, or ESC would do nothing in
+    // Take the keyboard back from the search field, or Esc would do nothing in
     // fullscreen.
     ref.listen(playerControllerProvider.select((s) => s.isFullscreen), (_, _) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _keyboardFocusNode.requestFocus();
+        if (mounted) _pageFocus.requestFocus();
       });
     });
 
-    // Show fullscreen player if in OS fullscreen mode. While casting there is no
-    // picture here, and its controls would open the channel a second time.
-    final isCasting = ref.watch(castControllerProvider.select((s) => s.isCasting));
-    if (isFullscreen && currentChannel != null && !isCasting) {
-      return KeyboardListener(
-        focusNode: _keyboardFocusNode,
-        onKeyEvent: _handleKeyEvent,
-        autofocus: true,
-        child: const FullscreenPlayerScreen(),
-      );
-    }
-
-    // Show minimal PiP player if in PiP mode
-    if (isPiPMode && currentChannel != null) {
-      return KeyboardListener(
-        focusNode: _keyboardFocusNode,
-        onKeyEvent: _handleKeyEvent,
-        autofocus: true,
-        child: const _PiPPlayerView(),
-      );
-    }
-
-    return KeyboardListener(
-      focusNode: _keyboardFocusNode,
-      onKeyEvent: _handleKeyEvent,
-      autofocus: true,
-      child: Scaffold(
+    final Widget page;
+    // While casting there is no picture here, and the controls of the fullscreen
+    // player would open the channel a second time.
+    if (isFullscreen && hasChannel && !isCasting) {
+      page = const FullscreenPlayerScreen();
+    } else if (isPiPMode && hasChannel) {
+      page = const _PiPPlayerView();
+    } else {
+      page = Scaffold(
         body: SafeArea(
-          child: playlistsAsync.when(
-            loading: () => Row(
-              children: [
-                SizedBox(
-                  width: _sidebarWidth(context),
-                  child: const CategorySidebar(),
-                ),
-                const VerticalDivider(width: 1),
-                const Expanded(
-                  child: SkeletonChannelGrid(),
-                ),
-              ],
-            ),
+          child: playlists.when(
+            loading: () => _buildColumns(hasPlayer: hasChannel),
             error: (_, _) => AppErrorView(
               message: l10n.failedToLoadPlaylists,
               onRetry: () => ref.invalidate(playlistsProvider),
             ),
-            data: (playlists) {
-              if (playlists.isEmpty) {
-                return _buildEmptyState(context);
-              }
-
-              return Row(
-                children: [
-                  // Category sidebar (responsive width)
-                  SizedBox(
-                    width: _sidebarWidth(context),
-                    child: const CategorySidebar(),
-                  ),
-
-                  // Vertical divider
-                  const VerticalDivider(width: 1),
-
-                  // Main content area
-                  Expanded(
-                    child: Column(
-                      children: [
-                        // App bar
-                        _buildAppBar(context, gridTitle),
-
-                        // Recently watched + channel grid
-                        const Expanded(
-                          child: _ChannelContent(),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  // Video player panel (if channel selected)
-                  if (currentChannel != null) ...[
-                    // Resizable divider
-                    MouseRegion(
-                      cursor: SystemMouseCursors.resizeColumn,
-                      child: GestureDetector(
-                        onHorizontalDragUpdate: (details) {
-                          setState(() {
-                            _playerPanelWidth -= details.delta.dx;
-                            _playerPanelWidth = _playerPanelWidth.clamp(
-                              _minPlayerWidth,
-                              _maxPlayerWidth,
-                            );
-                          });
-                        },
-                        child: Container(
-                          width: 8,
-                          color: Colors.transparent,
-                          child: Center(
-                            child: Container(
-                              width: 4,
-                              margin: const EdgeInsets.symmetric(vertical: 20),
-                              decoration: BoxDecoration(
-                                color: Theme.of(context).dividerColor,
-                                borderRadius: BorderRadius.circular(2),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    SizedBox(
-                      width: _playerPanelWidth,
-                      child: const PlayerScreen(),
-                    ),
-                  ],
-                ],
-              );
-            },
+            data: (playlists) => playlists.isEmpty
+                ? _buildEmptyState(context)
+                : _buildColumns(hasPlayer: hasChannel),
           ),
         ),
-      ),
+      );
+    }
+
+    return Focus(
+      focusNode: _pageFocus,
+      autofocus: true,
+      // Screen readers would take the whole page for one item.
+      includeSemantics: false,
+      onKeyEvent: _onKeyEvent,
+      onFocusChange: _onFocusChange,
+      child: page,
     );
   }
 
-  double _sidebarWidth(BuildContext context) {
-    final screenWidth = MediaQuery.of(context).size.width;
-    if (screenWidth >= 1200) return 280;
-    if (screenWidth >= 800) return 240;
-    return 220;
-  }
+  /// The page in up to three columns. The player keeps its place in the tree
+  /// whatever happens to the width of the others: the video must not be mounted
+  /// again.
+  Widget _buildColumns({required bool hasPlayer}) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final wantedWidth = hasPlayer
+            ? (_chosenPlayerWidth ?? width * 0.32)
+                .clamp(_minPlayerWidth, _maxPlayerWidth)
+            : 0.0;
+        final hasNarrowSidebar =
+            width - CategorySidebar.width - wantedWidth < _comfortableWidth;
+        final sidebarWidth = hasNarrowSidebar
+            ? CategorySidebar.narrowWidth
+            : CategorySidebar.width;
+        // The window is tiny for a moment on its way to picture-in-picture.
+        final playerWidth =
+            min(wantedWidth, max(200.0, width - sidebarWidth - _minWidth));
 
-  Widget _buildAppBar(BuildContext context, String title) {
-    final l10n = AppLocalizations.of(context)!;
-    return Container(
-      height: 64,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        border: Border(
-          bottom: BorderSide(
-            color: Theme.of(context).dividerColor,
-          ),
-        ),
-      ),
-      child: Row(
-        children: [
-          // Title (category name — ellipsize rather than crowd the search bar)
-          Flexible(
-            child: Text(
-              title,
-              style: Theme.of(context).textTheme.titleLarge,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-
-          const SizedBox(width: 16),
-
-          // Search bar — takes the remaining space (capped), right-aligned so
-          // the action icons stay flush with the row's edge
-          Expanded(
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 420),
-                child: TextField(
-                  controller: _searchController,
-                  focusNode: _focusNode,
-                  decoration: InputDecoration(
-                    // Ctrl+F is meaningless on touch devices — this layout
-                    // also runs on Android tablets.
-                    hintText: (Platform.isAndroid || Platform.isIOS)
-                        ? l10n.searchChannels
-                        : l10n.searchChannelsCtrlF,
-                    prefixIcon: const Icon(Icons.search, size: 20),
-                    suffixIcon: _searchController.text.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear, size: 20),
-                            onPressed: () {
-                              _searchController.clear();
-                              ref.read(channelSearchQueryProvider.notifier).clear();
-                            },
-                          )
-                        : null,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 0),
-                  ),
-                  onChanged: (value) {
-                    ref.read(channelSearchQueryProvider.notifier).setQuery(value);
-                  },
-                ),
+        // Each part is a group for Tab, or it would jump back and forth between
+        // them. The player has one of its own.
+        return Row(
+          children: [
+            FocusTraversalGroup(
+              child: CategorySidebar(
+                isNarrow: hasNarrowSidebar,
+                onSelected: clearSearch,
               ),
             ),
-          ),
-
-          const SizedBox(width: 8),
-
-          // Multi-view button
-          IconButton(
-            icon: const Icon(Icons.grid_view),
-            tooltip: l10n.multiViewChannels,
-            onPressed: () {
-              Navigator.push(
-                context,
-                fadeThroughRoute(const MultiViewScreen()),
-              );
-            },
-          ),
-
-          // EPG Guide button
-          IconButton(
-            icon: const Icon(Icons.schedule),
-            tooltip: l10n.tvGuide,
-            onPressed: () {
-              Navigator.push(
-                context,
-                fadeThroughRoute(const EpgGuideScreen()),
-              );
-            },
-          ),
-
-          // Settings button
-          IconButton(
-            icon: const Icon(Icons.settings),
-            tooltip: l10n.settings,
-            onPressed: () {
-              Navigator.push(
-                context,
-                fadeThroughRoute(const SettingsScreen()),
-              );
-            },
-          ),
-        ],
-      ),
+            Expanded(
+              child: Column(
+                children: [
+                  FocusTraversalGroup(
+                    child: _Header(
+                      searchController: searchController,
+                      searchFocus: searchFocus,
+                      onSearchCleared: clearSearch,
+                      onSearchLeft: _pageFocus.requestFocus,
+                    ),
+                  ),
+                  Expanded(child: FocusTraversalGroup(child: const _Content())),
+                ],
+              ),
+            ),
+            if (hasPlayer)
+              SizedBox(
+                width: playerWidth,
+                child: Stack(
+                  children: [
+                    const Positioned.fill(child: PlayerScreen()),
+                    const Positioned.fill(child: PressShield()),
+                    Positioned(
+                      left: 0,
+                      top: 0,
+                      bottom: 0,
+                      child: _ResizeHandle(
+                        width: playerWidth,
+                        onResized: (width) =>
+                            setState(() => _chosenPlayerWidth = width),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 
@@ -490,199 +425,338 @@ class _PiPPlayerView extends ConsumerWidget {
   }
 }
 
-/// Desktop channel content with recently watched row + grid
-class _ChannelContent extends ConsumerWidget {
-  const _ChannelContent();
+/// What was picked in the sidebar, or what the user is searching for.
+class _Content extends ConsumerWidget {
+  const _Content();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (ref.watch(isSearchingProvider)) return const SearchResults();
+    return switch (ref.watch(selectedGroupProvider)) {
+      todayFilterKey => const TodayView(),
+      guideFilterKey => const GuideView(),
+      _ => const ChannelGrid(),
+    };
+  }
+}
+
+/// The title of the page and the search field.
+class _Header extends ConsumerWidget {
+  const _Header({
+    required this.searchController,
+    required this.searchFocus,
+    required this.onSearchCleared,
+    required this.onSearchLeft,
+  });
+
+  final TextEditingController searchController;
+  final FocusNode searchFocus;
+  final VoidCallback onSearchCleared;
+
+  /// Called when the search field should give up the keyboard.
+  final VoidCallback onSearchLeft;
+
+  static const double _gap = 16;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return Material(
+      color: FlowColors.of(context).bar,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 56),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        alignment: Alignment.center,
+        child: LayoutBuilder(
+          builder: (context, constraints) => ListenableBuilder(
+            listenable: Listenable.merge([searchController, searchFocus]),
+            builder: (context, _) {
+              final width = constraints.maxWidth;
+              // On an upright tablet, next to the player. The search field takes
+              // all of it while it is in use.
+              final isTight = width < 440;
+              final isInUse =
+                  searchFocus.hasFocus || searchController.text.isNotEmpty;
+              final hasTitle = !(isTight && isInUse);
+              return Row(
+                children: [
+                  Expanded(
+                    child: hasTitle
+                        ? _Title(isShort: isTight)
+                        : const SizedBox.shrink(),
+                  ),
+                  SizedBox(width: hasTitle ? _gap : 0),
+                  SizedBox(
+                    width: hasTitle ? min(420, (width - _gap) / 2) : width,
+                    child: _searchField(context, ref),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _searchField(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context)!;
+    final isTouch = switch (Theme.of(context).platform) {
+      TargetPlatform.android || TargetPlatform.iOS => true,
+      _ => false,
+    };
+    final height = isTouch ? 44.0 : 40.0;
+    return TextField(
+      controller: searchController,
+      focusNode: searchFocus,
+      style: const TextStyle(fontSize: 14),
+      textInputAction: TextInputAction.search,
+      onChanged: ref.read(channelSearchQueryProvider.notifier).setQuery,
+      // The results are there already.
+      onEditingComplete: onSearchLeft,
+      onTapOutside: (_) => onSearchLeft(),
+      decoration: InputDecoration(
+        isDense: true,
+        constraints: BoxConstraints(minHeight: height),
+        contentPadding: const EdgeInsets.symmetric(vertical: 10),
+        focusedBorder: focusedSearchBorder(context),
+        hintText: isTouch
+            ? l10n.searchTeamsAndChannels
+            : l10n.searchTeamsAndChannelsCtrlF,
+        hintMaxLines: 1,
+        prefixIcon: const Icon(Icons.search, size: 20),
+        prefixIconConstraints: BoxConstraints(minWidth: 42, minHeight: height),
+        suffixIconConstraints: BoxConstraints(minHeight: height),
+        suffixIcon: searchController.text.isEmpty
+            ? null
+            : IconButton(
+                icon: const Icon(Icons.clear),
+                iconSize: 20,
+                tooltip: l10n.clear,
+                style: iconButtonStyle(context, size: height),
+                onPressed: onSearchCleared,
+              ),
+      ),
+    );
+  }
+}
+
+/// What is shown below, with the date or the number of channels or stations.
+class _Title extends ConsumerWidget {
+  const _Title({required this.isShort});
+
+  /// Leaves out what there is no room for on a narrow page.
+  final bool isShort;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
-    final recentlyWatched = ref.watch(recentlyWatchedChannelsProvider);
-    final channels = ref.watch(searchedChannelsProvider);
-    final currentChannel = ref.watch(currentChannelProvider);
-    // Hide Recently Watched while a search is active — it pushes the
-    // actual results below the fold, especially at phone widths.
-    final isSearching = ref.watch(channelSearchQueryProvider).isNotEmpty;
+    if (ref.watch(isSearchingProvider)) {
+      return _texts(context, l10n.search, null);
+    }
 
-    if (channels.isEmpty) {
-      // An empty list only means "no channels" once they have been read.
-      final stored = ref.watch(channelsProvider);
-      if (stored.hasError) {
-        return AppErrorView(
-          message: l10n.failedToLoadChannels,
-          onRetry: () => ref.invalidate(channelsProvider),
-        );
-      }
-      if (stored.isLoading) return const SkeletonChannelGrid();
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+    Widget withButton(Widget texts, Widget button) => Row(
           children: [
-            Icon(
-              Icons.search_off,
-              size: 64,
-              color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.3),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              l10n.noChannels,
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.5),
-                  ),
-            ),
+            Flexible(child: texts),
+            const SizedBox(width: 4),
+            button,
           ],
-        ),
+        );
+
+    final group = ref.watch(selectedGroupProvider);
+    if (group == todayFilterKey) {
+      return withButton(
+        _texts(context, l10n.today, _DateLine(isShort: isShort)),
+        const _RefreshButton(),
+      );
+    }
+    if (group == guideFilterKey) {
+      return withButton(
+        _texts(context, l10n.tvGuide, _GuideLine(isShort: isShort)),
+        const GuideRefreshButton(),
       );
     }
 
-    return CustomScrollView(
-      slivers: [
-        // Recently watched horizontal row
-        if (recentlyWatched.isNotEmpty && !isSearching) ...[
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-              child: Text(
-                l10n.recentlyWatched,
-                style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-              ),
-            ),
-          ),
-          SliverToBoxAdapter(
-            child: SizedBox(
-              height: 80,
-              child: ListView.builder(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                itemCount: recentlyWatched.length,
-                itemBuilder: (context, index) {
-                  final channel = recentlyWatched[index];
-                  final isPlaying = currentChannel?.id == channel.id;
-                  return _RecentChannelChip(
-                    channel: channel,
-                    isPlaying: isPlaying,
-                    onTap: () {
-                      ref.read(watchControllerProvider).watch(channel);
-                    },
-                  );
-                },
-              ),
-            ),
-          ),
-          const SliverToBoxAdapter(child: Divider(height: 1)),
-        ],
+    final count = ref.watch(
+        filteredChannelsProvider.select((channels) => channels.length));
+    return _texts(
+      context,
+      switch (group) {
+        null => l10n.allChannels,
+        favoritesFilterKey => l10n.favorites,
+        _ => group,
+      },
+      _DetailLine(l10n.channelCount(count)),
+    );
+  }
 
-        // Channel grid
-        SliverPadding(
-          padding: const EdgeInsets.all(16),
-          sliver: SliverGrid(
-            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 200,
-              childAspectRatio: 1.2,
-              crossAxisSpacing: 12,
-              mainAxisSpacing: 12,
-            ),
-            delegate: SliverChildBuilderDelegate(
-              (context, index) {
-                final channel = channels[index];
-                final isPlaying = currentChannel?.id == channel.id;
-                return ChannelTile(
-                  channel: channel,
-                  isPlaying: isPlaying,
-                  onTap: () {
-                    ref.read(watchControllerProvider).watch(channel);
-                  },
-                  onFavoriteToggle: () {
-                    ref.read(channelManagerProvider).toggleFavorite(channel.id);
-                  },
-                ).animatedEntrance(context, index: index);
-              },
-              childCount: channels.length,
+  Widget _texts(BuildContext context, String title, Widget? detail) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+          header: true,
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurface,
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
+              height: 1.2,
             ),
           ),
         ),
+        ?detail,
       ],
     );
   }
 }
 
-/// Compact chip for recently watched channel
-class _RecentChannelChip extends StatelessWidget {
-  final Channel channel;
-  final bool isPlaying;
-  final VoidCallback onTap;
+/// "Sat, Dec 26, updated 2h ago". Follows the clock.
+class _DateLine extends ConsumerWidget {
+  const _DateLine({required this.isShort});
 
-  const _RecentChannelChip({
-    required this.channel,
-    required this.isPlaying,
-    required this.onTap,
-  });
+  final bool isShort;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context)!;
+    final now = ref.watch(nowProvider);
+    final updatedAt = ref.watch(
+        activePlaylistProvider.select((playlist) => playlist?.lastRefresh));
+    return _DetailLine([
+      todayLabel(context, now),
+      if (updatedAt != null && !isShort)
+        l10n.listUpdated(updatedAt.relativeTime),
+    ].join(', '));
+  }
+}
+
+/// "56 stations, updated 5h ago"
+class _GuideLine extends ConsumerWidget {
+  const _GuideLine({required this.isShort});
+
+  final bool isShort;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context)!;
+    final stations = ref.watch(guideStationsProvider
+        .select((stored) => stored.value?.length ?? 0));
+    final updatedAt = ref.watch(epgLastUpdateProvider);
+    // How long ago that was changes with the time.
+    ref.watch(nowProvider);
+    // Without stations the line stays empty, so that the title does not move
+    // when they are there.
+    return _DetailLine([
+      if (stations > 0) ...[
+        l10n.stationCount(stations),
+        if (updatedAt != null && !isShort)
+          l10n.listUpdated(updatedAt.relativeTime),
+      ],
+    ].join(', '));
+  }
+}
+
+class _DetailLine extends StatelessWidget {
+  const _DetailLine(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          color: FlowColors.of(context).muted,
+          fontSize: 12,
+          height: 1.35,
+        ),
+      );
+}
+
+/// Downloads the list again, for games that were added since.
+class _RefreshButton extends ConsumerStatefulWidget {
+  const _RefreshButton();
+
+  @override
+  ConsumerState<_RefreshButton> createState() => _RefreshButtonState();
+}
+
+class _RefreshButtonState extends ConsumerState<_RefreshButton> {
+  bool _isUpdating = false;
+
+  Future<void> _update() async {
+    // The user may be somewhere else by the time it fails.
+    final messenger = ScaffoldMessenger.of(context);
+    final failed = AppLocalizations.of(context)!.refreshListFailed;
+    setState(() => _isUpdating = true);
+    final isUpdated = await ref.read(eventListUpdaterProvider).updateNow();
+    if (mounted) setState(() => _isUpdating = false);
+    if (!isUpdated) messenger.showSnackBar(SnackBar(content: Text(failed)));
+  }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-      child: Material(
-        color: isPlaying
-            ? theme.colorScheme.primary.withValues(alpha: 0.15)
-            : theme.colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(12),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(12),
+    return IconButton(
+      icon: _isUpdating
+          ? const SizedBox.square(
+              dimension: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.refresh),
+      iconSize: 18,
+      color: FlowColors.of(context).muted,
+      tooltip: AppLocalizations.of(context)!.refreshList,
+      style: iconButtonStyle(context),
+      onPressed: _isUpdating ? null : _update,
+    );
+  }
+}
+
+/// The left edge of the player, which can be dragged to resize it.
+class _ResizeHandle extends StatefulWidget {
+  const _ResizeHandle({required this.width, required this.onResized});
+
+  /// Of the player.
+  final double width;
+  final ValueChanged<double> onResized;
+
+  @override
+  State<_ResizeHandle> createState() => _ResizeHandleState();
+}
+
+class _ResizeHandleState extends State<_ResizeHandle> {
+  bool _isHovered = false;
+
+  /// The other edge of the player, while this one is being dragged.
+  double? _rightEdge;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = FlowColors.of(context);
+    final isActive = _isHovered || _rightEdge != null;
+    return MouseRegion(
+      cursor: SystemMouseCursors.resizeColumn,
+      onEnter: (_) => setState(() => _isHovered = true),
+      onExit: (_) => setState(() => _isHovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        excludeFromSemantics: true,
+        onHorizontalDragStart: (details) => setState(
+            () => _rightEdge = details.globalPosition.dx + widget.width),
+        onHorizontalDragUpdate: (details) =>
+            widget.onResized(_rightEdge! - details.globalPosition.dx),
+        onHorizontalDragEnd: (_) => setState(() => _rightEdge = null),
+        child: Container(
+          width: 12,
+          alignment: Alignment.centerLeft,
           child: Container(
-            width: 140,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              border: isPlaying
-                  ? Border.all(color: theme.colorScheme.primary, width: 2)
-                  : null,
-            ),
-            child: Row(
-              children: [
-                // Logo
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
-                  child: SizedBox(
-                    width: 40,
-                    height: 40,
-                    child: channel.logoUrl != null && channel.logoUrl!.isNotEmpty
-                        ? CachedNetworkImage(
-                            imageUrl: channel.logoUrl!,
-                            fit: BoxFit.contain,
-                            fadeInDuration: const Duration(milliseconds: 350),
-                            placeholder: (_, _) => const ShimmerLogoPlaceholder(),
-                            errorWidget: (_, _, _) => ChannelLetterAvatar(
-                              name: channel.name,
-                              borderRadius: BorderRadius.circular(6),
-                              fontSize: 13,
-                            ),
-                          )
-                        : ChannelLetterAvatar(
-                            name: channel.name,
-                            borderRadius: BorderRadius.circular(6),
-                            fontSize: 13,
-                          ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                // Name
-                Expanded(
-                  child: Text(
-                    channel.name,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      fontWeight: isPlaying ? FontWeight.w600 : null,
-                    ),
-                  ),
-                ),
-              ],
-            ),
+            width: isActive ? 3 : 1,
+            color: isActive ? colors.accent : colors.cardBorder,
           ),
         ),
       ),

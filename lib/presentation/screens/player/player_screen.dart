@@ -1,378 +1,517 @@
-import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../../../core/themes/flow_colors.dart';
 import '../../../core/themes/motion.dart';
+import '../../../domain/entities/sport_event.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../providers/cast_provider.dart';
 import '../../providers/channel_provider.dart';
-import '../../providers/watch_controller.dart';
 import '../../providers/player_provider.dart';
+import '../../providers/today_provider.dart';
+import '../../providers/watch_controller.dart';
 import '../../widgets/buffering_indicator.dart';
-import '../../widgets/cast_device_sheet.dart';
+import '../../widgets/cast_button.dart';
 import '../../widgets/cast_overlay.dart';
+import '../../widgets/today/event_card.dart' show SliverHeading;
+import '../../widgets/today/event_tile.dart';
+import '../../widgets/today/feed_bar.dart';
+import '../../widgets/today/player_title.dart';
 import '../../widgets/video_player_controls.dart';
 
+/// The player next to the list: the video at the top, under it what can be done
+/// with it and what else is on.
 class PlayerScreen extends ConsumerWidget {
   const PlayerScreen({super.key});
 
-  static Widget _buildVideoWithAspectRatio(
-    VideoController controller,
-    AspectRatioMode mode,
-  ) {
-    final video = Video(
-      controller: controller,
-      controls: NoVideoControls,
-      fit: mode == AspectRatioMode.fill ? BoxFit.cover : BoxFit.contain,
-    );
-
-    final aspectRatio = mode.aspectRatio;
-    if (aspectRatio != null) {
-      return AspectRatio(
-        aspectRatio: aspectRatio,
-        child: video,
-      );
-    }
-
-    return video;
-  }
+  /// Enough of the panel stays free under the video for its buttons.
+  static const _minBelowVideo = 104.0;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final l10n = AppLocalizations.of(context)!;
-    final aspectRatioMode = ref.watch(playerControllerProvider.select((s) => s.aspectRatioMode));
-    final playerController = ref.read(playerControllerProvider.notifier);
-    final currentChannel = ref.watch(currentChannelProvider);
+    final colors = FlowColors.of(context);
+    final hasChannel =
+        ref.watch(currentChannelProvider.select((channel) => channel != null));
 
-    if (currentChannel == null) {
-      return Container(
-        color: Colors.black,
+    if (!hasChannel) {
+      return Material(
+        color: colors.bar,
         child: Center(
           child: Text(
-            l10n.selectChannel,
-            style: const TextStyle(color: Colors.white54),
+            AppLocalizations.of(context)!.selectChannel,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: colors.muted),
           ),
         ),
       );
     }
 
-    return Container(
-      color: Colors.black,
-      child: Column(
-        children: [
-          // Channel info header
-          Container(
-            padding: const EdgeInsets.all(12),
-            color: Colors.black87,
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        currentChannel.name,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      if (currentChannel.group != null)
-                        Text(
-                          currentChannel.group!,
-                          style: const TextStyle(
-                            color: Colors.white54,
-                            fontSize: 12,
+    return Material(
+      color: colors.bar,
+      child: Shortcuts(
+        shortcuts: spacePresses,
+        // Its node would swallow all loose texts, the title among them.
+        includeSemantics: false,
+        child: FocusTraversalGroup(
+          child: Column(
+            children: [
+              const _Header(),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final height = constraints.maxHeight;
+                    final maxVideo = max(height / 2, height - _minBelowVideo);
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            minHeight:
+                                min(constraints.maxWidth * 9 / 16, maxVideo),
+                            maxHeight: maxVideo,
                           ),
+                          child: const _VideoBox(),
                         ),
-                    ],
-                  ),
-                ),
-                // Chromecast button (only shown when supported, i.e. Android)
-                Consumer(
-                  builder: (context, ref, _) {
-                    final isSupported = ref.watch(castControllerProvider.select((s) => s.isSupported));
-                    final isConnected = ref.watch(castControllerProvider.select((s) => s.isConnected));
-                    if (!isSupported) return const SizedBox.shrink();
-                    return IconButton(
-                      icon: Icon(
-                        isConnected
-                            ? Icons.cast_connected
-                            : Icons.cast,
-                        color: isConnected
-                            ? Colors.blue
-                            : Colors.white70,
-                        size: 20,
-                      ),
-                      tooltip: l10n.cast,
-                      onPressed: () =>
-                          showCastSheet(context, ref, currentChannel),
+                        const Expanded(child: _BelowVideo()),
+                      ],
                     );
                   },
                 ),
-
-                // PiP button (desktop only — uses window_manager)
-                if (!Platform.isAndroid && !Platform.isIOS)
-                  IconButton(
-                    icon: const Icon(Icons.picture_in_picture, color: Colors.white70, size: 20),
-                    tooltip: l10n.pictureInPicture,
-                    onPressed: () => playerController.togglePiPMode(),
-                  ),
-
-                // Fullscreen button. While casting the picture is on the TV.
-                if (!ref.watch(castControllerProvider.select((s) => s.isCasting)))
-                  IconButton(
-                    icon: const Icon(Icons.fullscreen, color: Colors.white70, size: 20),
-                    tooltip: l10n.fullscreen,
-                    onPressed: () => playerController.toggleFullscreen(),
-                  ),
-
-                // Open in external player button (VLC) — desktop only
-                if (!Platform.isAndroid && !Platform.isIOS)
-                  IconButton(
-                    icon: const Icon(Icons.launch, color: Colors.white70, size: 20),
-                    tooltip: l10n.openExternalPlayer,
-                    onPressed: () async {
-                      final success = await playerController.openInExternalPlayer();
-                      if (!success && context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(l10n.externalPlayerError),
-                            duration: const Duration(seconds: 3),
-                          ),
-                        );
-                      }
-                    },
-                  ),
-
-                // Close button
-                IconButton(
-                  icon: const Icon(Icons.close, color: Colors.white70),
-                  tooltip: l10n.closePlayer,
-                  onPressed: () {
-                    ref.read(currentChannelProvider.notifier).select(null);
-                    playerController.stop();
-                  },
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-
-          // Video player / Cast overlay
-          Expanded(
-            child: Consumer(
-              builder: (context, ref, _) {
-                final castState = ref.watch(castControllerProvider);
-                if (castState.isCasting) {
-                  return CastOverlay(
-                    deviceName: castState.connectedDevice?.name ?? '',
-                    playbackState: castState.playbackState,
-                    failure: castState.failure,
-                    onRetry: () =>
-                        ref.read(watchControllerProvider).watch(currentChannel),
-                    onStop: () => ref.read(watchControllerProvider).bringBack(),
-                  );
-                }
-
-                final isPrebuffering = ref.watch(playerControllerProvider.select((s) => s.isPrebuffering));
-                final isReconnecting = ref.watch(playerControllerProvider.select((s) => s.isReconnecting));
-                final isBuffering = ref.watch(playerControllerProvider.select((s) => s.isBuffering));
-                final error = ref.watch(playerControllerProvider.select((s) => s.error));
-                final retryAttempt = ref.watch(playerControllerProvider.select((s) => s.retryAttempt));
-                final maxRetries = ref.watch(playerControllerProvider.select((s) => s.maxRetries));
-                final bufferedDuration = ref.watch(playerControllerProvider.select((s) => s.bufferedDuration));
-                final bufferSize = ref.watch(playerControllerProvider.select((s) => s.bufferSize));
-
-                // Status overlay (prebuffering / reconnecting / buffering),
-                // built as a single keyed child so AnimatedSwitcher can cross-fade
-                // between states. These are sibling overlays ABOVE the Video — the
-                // Video widget itself is never wrapped or rebuilt.
-                final Widget statusOverlay;
-                if (isPrebuffering) {
-                  statusOverlay = Center(
-                    key: const ValueKey('prebuffer'),
-                    child: Container(
-                      padding: const EdgeInsets.all(24),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.7),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const CircularProgressIndicator(
-                            color: Colors.white,
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            l10n.prebuffering,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            '${bufferedDuration.inSeconds}s / ${bufferSize.durationSeconds}s',
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontSize: 12,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          SizedBox(
-                            width: 150,
-                            child: LinearProgressIndicator(
-                              value: bufferSize.durationSeconds > 0
-                                  ? (bufferedDuration.inMilliseconds /
-                                          (bufferSize.durationSeconds * 1000))
-                                      .clamp(0.0, 1.0)
-                                  : 0.0,
-                              backgroundColor: Colors.white24,
-                              valueColor: const AlwaysStoppedAnimation<Color>(Colors.blue),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                } else if (isReconnecting) {
-                  statusOverlay = Center(
-                    key: const ValueKey('reconnect'),
-                    child: Container(
-                      padding: const EdgeInsets.all(24),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.7),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const CircularProgressIndicator(
-                            color: Colors.orange,
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            l10n.reconnecting,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            l10n.retryAttempt(retryAttempt, maxRetries),
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                } else if (isBuffering) {
-                  statusOverlay = const Center(
-                    key: ValueKey('buffer'),
-                    child: BufferingIndicator(),
-                  );
-                } else {
-                  statusOverlay = const SizedBox.shrink(key: ValueKey('none'));
-                }
-
-                // Error overlay (only shown when not reconnecting), keyed for the
-                // same cross-fade treatment.
-                final Widget errorOverlay = (error != null && !isReconnecting)
-                    ? Center(
-                        key: const ValueKey('error'),
-                        child: Container(
-                          padding: const EdgeInsets.all(16),
-                          margin: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: Colors.orange.withValues(alpha: 0.8),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(
-                                Icons.error_outline,
-                                color: Colors.white,
-                                size: 48,
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                l10n.playbackError,
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .titleMedium
-                                    ?.copyWith(color: Colors.white),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                error,
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 12,
-                                ),
-                                textAlign: TextAlign.center,
-                              ),
-                              const SizedBox(height: 12),
-                              ElevatedButton(
-                                onPressed: () {
-                                  ref.read(playerControllerProvider.notifier).playChannel(currentChannel);
-                                },
-                                child: Text(l10n.retry),
-                              ),
-                            ],
-                          ),
-                        ),
-                      )
-                    : const SizedBox.shrink(key: ValueKey('noerror'));
-
-                return Stack(
-                  children: [
-                    // Video with aspect ratio control
-                    Center(
-                      child: _buildVideoWithAspectRatio(
-                        playerController.videoController,
-                        aspectRatioMode,
-                      ),
-                    ),
-
-                    // Buffering / reconnecting / prebuffering — cross-faded
-                    AnimatedSwitcher(
-                      duration: MotionTokens.base,
-                      child: statusOverlay,
-                    ),
-
-                    // Error message — cross-faded
-                    AnimatedSwitcher(
-                      duration: MotionTokens.base,
-                      child: errorOverlay,
-                    ),
-
-                    // Controls overlay
-                    const Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: VideoPlayerControls(),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
 }
 
+class _Header extends ConsumerWidget {
+  const _Header();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return PlayerButtonTheme(
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 56),
+        padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
+        child: Row(
+          children: [
+            const Expanded(child: PlayerTitle()),
+            const PlayerFavoriteButton(),
+            // Only there where casting is supported, i.e. on Android.
+            const CastButton(),
+            IconButton(
+              icon: const Icon(Icons.close),
+              tooltip: AppLocalizations.of(context)!.closePlayer,
+              onPressed: () {
+                ref.read(currentChannelProvider.notifier).select(null);
+                ref.read(playerControllerProvider.notifier).stop();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The video, or the state of the cast in the same place. As low as it may be,
+/// unless the texts about the cast need more.
+class _VideoBox extends ConsumerWidget {
+  const _VideoBox();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isCasting =
+        ref.watch(castControllerProvider.select((s) => s.isCasting));
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        // Always there and always first, so that it is never built anew.
+        const Positioned.fill(child: PlayerVideo()),
+        if (isCasting)
+          const _PanelCastOverlay()
+        else ...[
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            excludeFromSemantics: true,
+            onDoubleTap: () =>
+                ref.read(playerControllerProvider.notifier).toggleFullscreen(),
+            child: const SizedBox(),
+          ),
+          const Positioned.fill(child: PlayerStatus()),
+        ],
+      ],
+    );
+  }
+}
+
+class _PanelCastOverlay extends ConsumerWidget {
+  const _PanelCastOverlay();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final castState = ref.watch(castControllerProvider);
+    return CastOverlay(
+      deviceName: castState.connectedDevice?.name ?? '',
+      playbackState: castState.playbackState,
+      failure: castState.failure,
+      onRetry: () => _watchAgain(ref),
+      onStop: () => ref.read(watchControllerProvider).bringBack(),
+    );
+  }
+}
+
+void _watchAgain(WidgetRef ref) {
+  final channel = ref.read(currentChannelProvider);
+  if (channel != null) ref.read(watchControllerProvider).watch(channel);
+}
+
+/// The picture, in the shape that the user has set.
+///
+/// All players on a large screen use this. Whatever changes about it, the
+/// widgets around [Video] stay the same: building it anew interrupts the stream.
+class PlayerVideo extends ConsumerWidget {
+  const PlayerVideo({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final mode =
+        ref.watch(playerControllerProvider.select((s) => s.aspectRatioMode));
+    return ColoredBox(
+      color: Colors.black,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final box = constraints.biggest;
+          final ratio = mode.aspectRatio;
+          return Center(
+            child: SizedBox.fromSize(
+              size: ratio == null
+                  ? box
+                  : applyBoxFit(BoxFit.contain, Size(ratio, 1), box)
+                      .destination,
+              child: Video(
+                controller:
+                    ref.read(playerControllerProvider.notifier).videoController,
+                controls: NoVideoControls,
+                fit: mode == AspectRatioMode.fill
+                    ? BoxFit.cover
+                    : BoxFit.contain,
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// What there is to say about the stream, over the video: that it is loading, or
+/// why it is not playing.
+class PlayerStatus extends ConsumerWidget {
+  const PlayerStatus({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context)!;
+    final s = ref.watch(playerControllerProvider.select((s) => (
+          isPrebuffering: s.isPrebuffering,
+          isReconnecting: s.isReconnecting,
+          isBuffering: s.isBuffering,
+          // Changes all the time, and is only shown here.
+          buffered: s.isPrebuffering ? s.bufferedDuration : Duration.zero,
+          bufferSize: s.bufferSize,
+          retryAttempt: s.retryAttempt,
+          maxRetries: s.maxRetries,
+          error: s.error,
+        )));
+
+    // Each state is a single keyed child, so that AnimatedSwitcher can cross-fade
+    // between them. They lie over the Video, which is never wrapped or rebuilt.
+    final Widget status;
+    if (s.isPrebuffering) {
+      final seconds = s.bufferSize.durationSeconds;
+      status = _StatusCard(
+        key: const ValueKey('prebuffer'),
+        color: Colors.white,
+        title: l10n.prebuffering,
+        detail: '${s.buffered.inSeconds}s / ${seconds}s',
+        progress: seconds > 0
+            ? (s.buffered.inMilliseconds / (seconds * 1000)).clamp(0.0, 1.0)
+            : 0.0,
+      );
+    } else if (s.isReconnecting) {
+      status = _StatusCard(
+        key: const ValueKey('reconnect'),
+        color: Colors.orange,
+        title: l10n.reconnecting,
+        detail: l10n.retryAttempt(s.retryAttempt, s.maxRetries),
+      );
+    } else if (s.isBuffering) {
+      status = const _Shrinking(
+        key: ValueKey('buffer'),
+        child: BufferingIndicator(),
+      );
+    } else {
+      status = const SizedBox.shrink(key: ValueKey('none'));
+    }
+
+    final error = s.isReconnecting ? null : s.error;
+    final duration = context.reduceMotion ? Duration.zero : MotionTokens.base;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // Only the error has something to press. The rest must not get in the
+        // way of taps on the video.
+        IgnorePointer(
+          child: AnimatedSwitcher(duration: duration, child: status),
+        ),
+        AnimatedSwitcher(
+          duration: duration,
+          child: error == null
+              ? const SizedBox.shrink(key: ValueKey('noerror'))
+              : _ErrorCard(key: const ValueKey('error'), error: error),
+        ),
+      ],
+    );
+  }
+}
+
+/// Makes [child] smaller where the video is too low for it.
+class _Shrinking extends StatelessWidget {
+  const _Shrinking({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) => Center(
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: constraints.maxWidth),
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StatusCard extends StatelessWidget {
+  const _StatusCard({
+    super.key,
+    required this.color,
+    required this.title,
+    required this.detail,
+    this.progress,
+  });
+
+  final Color color;
+  final String title;
+  final String detail;
+  final double? progress;
+
+  @override
+  Widget build(BuildContext context) {
+    return _Shrinking(
+      child: Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.7),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircularProgressIndicator(color: color),
+            const SizedBox(height: 12),
+            Text(
+              title,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              detail,
+              style: const TextStyle(color: Colors.white70, fontSize: 12),
+            ),
+            if (progress != null)
+              Container(
+                width: 150,
+                padding: const EdgeInsets.only(top: 8),
+                child: LinearProgressIndicator(
+                  value: progress,
+                  color: Colors.white,
+                  backgroundColor: Colors.white24,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ErrorCard extends ConsumerWidget {
+  const _ErrorCard({super.key, required this.error});
+
+  final String error;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context)!;
+    return Center(
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 12),
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+        constraints: const BoxConstraints(maxWidth: 420),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.8),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 8,
+              children: [
+                const Icon(Icons.error_outline, color: Colors.orange),
+                Flexible(
+                  child: Text(
+                    l10n.playbackError,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            // Scrolls if the video is too low for all of it. The button below
+            // must not.
+            Flexible(
+              child: SingleChildScrollView(
+                primary: false,
+                child: Text(
+                  error,
+                  style: const TextStyle(color: Colors.white70, fontSize: 13),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ),
+            const SizedBox(height: 4),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size(0, 40),
+                tapTargetSize: MaterialTapTargetSize.padded,
+                visualDensity: VisualDensity.standard,
+              ),
+              onPressed: () => _watchAgain(ref),
+              child: Text(l10n.retry),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The buttons, the feeds and what else is on. The buttons stay in view while
+/// the list scrolls, unless there would be next to nothing left of the list.
+class _BelowVideo extends ConsumerStatefulWidget {
+  const _BelowVideo();
+
+  @override
+  ConsumerState<_BelowVideo> createState() => _BelowVideoState();
+}
+
+class _BelowVideoState extends ConsumerState<_BelowVideo> {
+  static const _minForFixedButtons = 280.0;
+
+  final _clicks = DoubleClickFilter();
+
+  @override
+  Widget build(BuildContext context) {
+    final current = ref.watch(currentEventProvider);
+    final onNow =
+        ref.watch(todayScheduleProvider).value?.onNow ?? const <SportEvent>[];
+    final others = [
+      for (final isSameLeague in const [true, false])
+        for (final event in onNow)
+          if (event.id != current?.id &&
+              (event.league == current?.league) == isSameLeague)
+            event,
+    ];
+
+    const buttons = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [VideoPlayerControls(), FeedBar()],
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final canFixButtons = constraints.maxHeight >=
+            MediaQuery.textScalerOf(context).scale(_minForFixedButtons);
+        return CustomScrollView(
+          key: const PageStorageKey('player-also-on-now'),
+          // The page next to the panel has a list of its own.
+          primary: false,
+          slivers: [
+            if (canFixButtons)
+              PinnedHeaderSliver(
+                child: Material(
+                  color: FlowColors.of(context).bar,
+                  child: buttons,
+                ),
+              )
+            else
+              const SliverToBoxAdapter(child: buttons),
+            if (others.isNotEmpty) ...[
+              SliverHeading(
+                AppLocalizations.of(context)!.alsoOnNow,
+                top: 12,
+                compact: true,
+              ),
+              SliverList.builder(
+                itemCount: others.length,
+                itemBuilder: (context, index) => _OtherEvent(
+                  key: ValueKey(others[index].id),
+                  event: others[index],
+                  onTap: () {
+                    if (_clicks.accepts()) openEvent(ref, others[index]);
+                  },
+                ),
+              ),
+              const SliverPadding(padding: EdgeInsets.only(bottom: 16)),
+            ],
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _OtherEvent extends ConsumerWidget {
+  const _OtherEvent({super.key, required this.event, required this.onTap});
+
+  final SportEvent event;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) =>
+      EventTile(event: event, now: ref.watch(nowProvider), onTap: onTap);
+}

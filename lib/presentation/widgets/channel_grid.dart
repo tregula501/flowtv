@@ -1,271 +1,489 @@
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 
-import '../../data/datasources/local/drift/app_database.dart' show Channel;
-import '../providers/channel_provider.dart';
-import '../providers/watch_controller.dart';
-import '../../l10n/app_localizations.dart';
+import '../../core/themes/flow_colors.dart';
 import '../../core/themes/motion.dart';
+import '../../data/datasources/local/drift/app_database.dart'
+    show Channel, EpgProgram;
+import '../../domain/entities/sport_event.dart';
+import '../../l10n/app_localizations.dart';
+import '../providers/channel_provider.dart';
+import '../providers/today_provider.dart';
+import '../providers/watch_controller.dart';
 import 'channel_letter_avatar.dart';
+import 'common/app_error_view.dart';
 import 'common/entrance.dart';
 import 'common/skeleton.dart';
+import 'today/event_card.dart' show pageClicksProvider;
+import 'today/event_labels.dart';
+import 'today/event_tile.dart';
+import 'today/your_channels.dart' show programDetail;
 
+/// [channels] with the [idle] ones, see [idleChannelIdsProvider], behind all
+/// others.
+List<Channel> idleLast(List<Channel> channels, Set<int> idle) {
+  final byIdle = channels.groupListsBy((channel) => idle.contains(channel.id));
+  return [...?byIdle[false], ...?byIdle[true]];
+}
+
+/// The channels of the selected list, in the order to show them. The list of all
+/// channels keeps the order of the playlist.
+final arrangedChannelsProvider = Provider<List<Channel>>((ref) {
+  final channels = ref.watch(filteredChannelsProvider);
+  final group = ref.watch(selectedGroupProvider);
+  return group == null || group == todayFilterKey
+      ? channels
+      : idleLast(channels, ref.watch(idleChannelIdsProvider));
+});
+
+/// What the channels of a list show right now.
+@immutable
+class OnAir {
+  const OnAir({
+    required this.now,
+    this.events = const {},
+    this.programs = const {},
+    this.idle = const {},
+  });
+
+  final DateTime now;
+
+  /// By channel id, see [eventsByChannelProvider].
+  final Map<int, List<SportEvent>> events;
+
+  /// By guide id, see [programsOnNowProvider].
+  final Map<String, EpgProgram> programs;
+
+  /// By channel id, see [idleChannelIdsProvider].
+  final Set<int> idle;
+
+  SportEvent? eventOf(Channel channel) => eventOn(channel, events, now);
+
+  EpgProgram? programOf(Channel channel) => programs[channel.epgId];
+
+  bool isIdle(Channel channel) => idle.contains(channel.id);
+}
+
+/// For lists of channels to watch and hand to their tiles, so that not every
+/// tile has to follow the clock.
+final onAirProvider = Provider<OnAir>((ref) => OnAir(
+      now: ref.watch(nowProvider.select((now) =>
+          DateTime(now.year, now.month, now.day, now.hour, now.minute))),
+      events: ref.watch(eventsByChannelProvider),
+      programs: ref.watch(programsOnNowProvider),
+      idle: ref.watch(idleChannelIdsProvider),
+    ));
+
+/// What [channel] is called among the feeds of [event] if it is only used for
+/// events. Null for a TV channel that shows it: people know that one by its name
+/// and logo.
+String? eventSlotLabel(Channel channel, SportEvent? event) {
+  final feed =
+      event?.feeds.firstWhereOrNull((feed) => feed.channel.id == channel.id);
+  return feed == null || feed.isNetwork ? null : feed.label;
+}
+
+/// The channels of the selected list as tiles.
 class ChannelGrid extends ConsumerWidget {
   const ChannelGrid({super.key});
 
+  /// About one screen. Tiles further down would still be invisible when the user
+  /// scrolls to them.
+  static const _animatedTiles = 20;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final l10n = AppLocalizations.of(context)!;
-    final channels = ref.watch(searchedChannelsProvider);
-    final currentChannel = ref.watch(currentChannelProvider);
-
+    final channels = ref.watch(arrangedChannelsProvider);
+    final group = ref.watch(selectedGroupProvider);
     if (channels.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              Icons.search_off,
-              size: 64,
-              color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.3),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              l10n.noChannels,
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.5),
-                  ),
-            ),
-          ],
-        ),
+      return NoChannels(
+        placeholder: const SkeletonChannelGrid(),
+        isFavorites: group == favoritesFilterKey,
       );
     }
 
+    final onAir = ref.watch(onAirProvider);
+    final currentId =
+        ref.watch(currentChannelProvider.select((channel) => channel?.id));
+
+    // The grid moves when the player opens. The second click of a double click
+    // would hit another channel, or its star.
+    void press(VoidCallback action) {
+      if (ref.read(pageClicksProvider).accepts()) action();
+    }
+
     return GridView.builder(
+      // Each list has a position of its own.
+      key: PageStorageKey('channels $group'),
       padding: const EdgeInsets.all(16),
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 200,
-        childAspectRatio: 1.2,
-        crossAxisSpacing: 12,
-        mainAxisSpacing: 12,
-      ),
+      gridDelegate: channelGridDelegate(context),
       itemCount: channels.length,
       itemBuilder: (context, index) {
         final channel = channels[index];
-        final isPlaying = currentChannel?.id == channel.id;
-
-        return ChannelTile(
+        final tile = ChannelTile(
           channel: channel,
-          isPlaying: isPlaying,
-          onTap: () {
-            ref.read(watchControllerProvider).watch(channel);
-          },
-          onFavoriteToggle: () {
-            ref.read(channelManagerProvider).toggleFavorite(channel.id);
-          },
-        ).animatedEntrance(context, index: index);
+          isPlaying: channel.id == currentId,
+          onAir: onAir,
+          onTap: () => press(
+              () => ref.read(watchControllerProvider).watch(channel)),
+          onFavoriteToggle: () => press(() =>
+              ref.read(channelManagerProvider).toggleFavorite(channel.id)),
+        );
+        return index < _animatedTiles
+            ? tile.animatedEntrance(context, index: index)
+            : tile;
       },
     );
   }
 }
 
-class ChannelTile extends StatefulWidget {
-  final Channel channel;
-  final bool isPlaying;
-  final VoidCallback onTap;
-  final VoidCallback onFavoriteToggle;
+/// In place of a list without channels: they are still being read, that has
+/// failed, or there are none.
+class NoChannels extends ConsumerWidget {
+  const NoChannels({
+    super.key,
+    required this.placeholder,
+    this.isFavorites = false,
+  });
 
+  /// Shown while the channels are being read.
+  final Widget placeholder;
+  final bool isFavorites;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context)!;
+    final stored = ref.watch(channelsProvider);
+    if (stored.hasError) {
+      return AppErrorView(
+        message: l10n.failedToLoadChannels,
+        onRetry: () => ref.invalidate(channelsProvider),
+      );
+    }
+    if (stored.isLoading) return placeholder;
+
+    final theme = Theme.of(context);
+    final muted = FlowColors.of(context).muted;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          children: [
+            Icon(
+              isFavorites ? Icons.star_border : Icons.live_tv,
+              size: 48,
+              color: muted,
+            ),
+            const SizedBox(height: 16),
+            Text(
+              isFavorites ? l10n.noFavorites : l10n.noChannels,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.titleMedium,
+            ),
+            if (isFavorites) ...[
+              const SizedBox(height: 8),
+              Text(
+                l10n.tapStarToFavorite,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One channel in a grid: its logo and name, or the event it is used for. Made
+/// for the size that [channelGridDelegate] gives it.
+class ChannelTile extends StatelessWidget {
   const ChannelTile({
     super.key,
     required this.channel,
     required this.isPlaying,
     required this.onTap,
     required this.onFavoriteToggle,
+    this.onAir,
   });
 
-  @override
-  State<ChannelTile> createState() => _ChannelTileState();
-}
+  final Channel channel;
+  final bool isPlaying;
+  final VoidCallback onTap;
+  final VoidCallback onFavoriteToggle;
 
-class _ChannelTileState extends State<ChannelTile> {
-  bool _isHovered = false;
-  bool _isPressed = false;
-  bool _isFocused = false;
+  /// Without it, the tile only says which channel it is.
+  final OnAir? onAir;
+
+  static const _lineHeight = 1.35;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final colors = FlowColors.of(context);
+    final event = onAir?.eventOf(channel);
+    final slot = eventSlotLabel(channel, event);
 
-    // Combined press + hover scale: press wins (0.97), then hover lift (1.03).
-    final double scale = _isPressed ? 0.97 : (_isHovered ? 1.03 : 1.0);
-    // Hover and keyboard/D-pad focus share the same highlighted border.
-    final bool highlighted = _isHovered || _isFocused;
-
-    return Semantics(
-      label: '${widget.channel.name}${widget.channel.isFavorite ? ', favorite' : ''}${widget.isPlaying ? ', now playing' : ''}',
-      button: true,
-      child: FocusableActionDetector(
-        onShowFocusHighlight: (value) {
-          if (mounted) setState(() => _isFocused = value);
-        },
-        actions: <Type, Action<Intent>>{
-          ActivateIntent: CallbackAction<ActivateIntent>(
-            onInvoke: (_) {
-              widget.onTap();
-              return null;
-            },
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Pressable(
+          onTap: onTap,
+          isSelected: isPlaying ? true : null,
+          color: isPlaying ? colors.selected : colors.card,
+          border: BorderSide(
+            color: isPlaying ? colors.accent : colors.cardBorder,
           ),
-        },
-        child: MouseRegion(
-        onEnter: (_) => setState(() => _isHovered = true),
-        onExit: (_) => setState(() => _isHovered = false),
-        child: GestureDetector(
-          onTap: widget.onTap,
-          onTapDown: (_) => setState(() => _isPressed = true),
-          onTapUp: (_) => setState(() => _isPressed = false),
-          onTapCancel: () => setState(() => _isPressed = false),
-        child: AnimatedScale(
-          scale: scale,
-          duration: MotionTokens.instant,
-          child: AnimatedContainer(
-          duration: MotionTokens.fast,
-          decoration: BoxDecoration(
-            color: widget.isPlaying
-                ? theme.colorScheme.primary.withValues(alpha: 0.15)
-                : theme.colorScheme.surface,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: widget.isPlaying
-                  ? theme.colorScheme.primary
-                  : highlighted
-                      ? theme.colorScheme.primary.withValues(alpha: 0.5)
-                      : theme.dividerColor,
-              width: widget.isPlaying ? 2 : 1,
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: slot == null
+                  ? _channel(context, event)
+                  : _event(context, event!, slot),
             ),
           ),
-          child: Stack(
-            children: [
-              // Main content
-              Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    // Channel logo
-                    Expanded(
-                      child: _buildLogo(theme),
-                    ),
-
-                    const SizedBox(height: 8),
-
-                    // Channel name
-                    Text(
-                      widget.channel.name,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight: widget.isPlaying ? FontWeight.w600 : null,
-                      ),
-                      textAlign: TextAlign.center,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-
-                    // Channel number
-                    if (widget.channel.channelNumber != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Text(
-                          '#${widget.channel.channelNumber}',
-                          style: theme.textTheme.bodySmall,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-
-              // Favorite button (always visible for touch devices)
-              Positioned(
-                top: 4,
-                right: 4,
-                child: IconButton(
-                  icon: Icon(
-                    widget.channel.isFavorite ? Icons.star : Icons.star_border,
-                    color: widget.channel.isFavorite
-                        ? Colors.amber
-                        : Colors.white70,
-                    size: 20,
-                  ),
-                  onPressed: widget.onFavoriteToggle,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 40,
-                    minHeight: 40,
-                  ),
-                ),
-              ),
-
-              // Playing indicator
-              if (widget.isPlaying)
-                Positioned(
-                  top: 8,
-                  left: 8,
-                  child: Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      color: Colors.green,
-                      shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.green.withValues(alpha: 0.5),
-                          blurRadius: 4,
-                          spreadRadius: 1,
-                        ),
-                      ],
-                    ),
-                  ).livePulse(context),
-                ),
-
-              // Locked indicator
-              if (widget.channel.isLocked)
-                Positioned(
-                  bottom: 8,
-                  right: 8,
-                  child: Icon(
-                    Icons.lock,
-                    size: 16,
-                    color: theme.colorScheme.error,
-                  ),
-                ),
-            ],
+        ),
+        // In a corner of its own, where neither a logo nor a text is.
+        PositionedDirectional(
+          end: 2,
+          bottom: 2,
+          child: FavoriteButton(
+            isFavorite: channel.isFavorite,
+            isOnSelected: isPlaying,
+            onPressed: onFavoriteToggle,
           ),
         ),
-        ),
-        ),
-      ),
-      ),
+      ],
     );
   }
 
-  Widget _buildLogo(ThemeData theme) {
-    if (widget.channel.logoUrl != null && widget.channel.logoUrl!.isNotEmpty) {
-      return CachedNetworkImage(
-        imageUrl: widget.channel.logoUrl!,
-        fit: BoxFit.contain,
-        fadeInDuration: const Duration(milliseconds: 350),
-        placeholder: (context, url) =>
-            const ShimmerLogoPlaceholder(borderRadius: 8),
-        errorWidget: (context, url, error) => _buildPlaceholder(theme),
+  /// A TV channel, with what is on under its name.
+  List<Widget> _channel(BuildContext context, SportEvent? event) {
+    final isIdle = onAir?.isIdle(channel) ?? false;
+    final program = onAir?.programOf(channel);
+    final detail = [
+      if (isPlaying) AppLocalizations.of(context)!.eventPlaying,
+      if (channel.channelNumber != null) '#${channel.channelNumber}',
+      if (event != null)
+        event.title
+      else if (program != null)
+        programDetail(context, channel, program),
+    ].join(' • ');
+
+    return [
+      Expanded(
+        child: Opacity(
+          opacity: isIdle ? 0.6 : 1,
+          child: _Logo(channel: channel),
+        ),
+      ),
+      _bottom([
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                channel.name,
+                maxLines: detail.isEmpty ? 2 : 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: isIdle
+                      ? _small(context).color
+                      : Theme.of(context).colorScheme.onSurface,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  height: _lineHeight,
+                ),
+              ),
+            ),
+            if (channel.isLocked)
+              Icon(
+                Icons.lock,
+                size: 14,
+                color: Theme.of(context).colorScheme.error,
+              ),
+          ],
+        ),
+        if (detail.isNotEmpty)
+          Text(
+            detail,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: _small(context),
+          ),
+      ]),
+    ];
+  }
+
+  List<Widget> _event(BuildContext context, SportEvent event, String slot) {
+    final l10n = AppLocalizations.of(context)!;
+    final small = _small(context);
+    final smallBold = small.copyWith(fontWeight: FontWeight.w600);
+    final now = onAir!.now;
+
+    return [
+      Row(
+        children: [
+          Icon(leagueIcon(event.league), size: 16, color: small.color),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              leagueLabel(l10n, event.league),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: smallBold,
+            ),
+          ),
+          if (isPlaying)
+            Expanded(
+              child: Text(
+                l10n.eventPlaying,
+                textAlign: TextAlign.end,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: smallBold,
+              ),
+            ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      Expanded(
+        child: Align(
+          alignment: AlignmentDirectional.topStart,
+          child: EventNames(event: event, fontSize: 15),
+        ),
+      ),
+      _bottom([
+        Text(
+          startLabel(context, event.start, now),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: event.start.isAfter(now)
+              ? smallBold.copyWith(
+                  color: Theme.of(context).colorScheme.onSurface,
+                  fontWeight: FontWeight.w700,
+                )
+              : smallBold.copyWith(
+                  color: startedColor(context, isPlaying: isPlaying),
+                ),
+        ),
+        Text(
+          slot,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: small,
+        ),
+      ]),
+    ];
+  }
+
+  TextStyle _small(BuildContext context) {
+    final colors = FlowColors.of(context);
+    return TextStyle(
+      color: isPlaying ? colors.onSelected : colors.muted,
+      fontSize: 12,
+      height: _lineHeight,
+    );
+  }
+
+  /// Two lines next to the star.
+  Widget _bottom(List<Widget> lines) => Container(
+        constraints: const BoxConstraints(minHeight: 48),
+        padding: const EdgeInsetsDirectional.fromSTEB(0, 4, 26, 6),
+        alignment: AlignmentDirectional.centerStart,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: lines,
+        ),
       );
-    }
-    return _buildPlaceholder(theme);
-  }
+}
 
-  Widget _buildPlaceholder(ThemeData theme) {
-    return ChannelLetterAvatar(
-      name: widget.channel.name,
-      borderRadius: BorderRadius.circular(8),
-      fontSize: 20,
+/// The logo on a dark plate, as many are white, or a placeholder.
+class _Logo extends StatelessWidget {
+  const _Logo({required this.channel});
+
+  final Channel channel;
+
+  @override
+  Widget build(BuildContext context) {
+    final placeholder = ChannelPlaceholder(channel: channel, fontSize: 20);
+    final url = channel.logoUrl ?? '';
+    return ExcludeSemantics(
+      child: url.isEmpty
+          ? placeholder
+          : CachedNetworkImage(
+              imageUrl: url,
+              fadeInDuration: context.reduceMotion
+                  ? Duration.zero
+                  : MotionTokens.emphasized,
+              imageBuilder: (context, image) => Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: FlowColors.of(context).logoPlate,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Image(image: image, fit: BoxFit.contain),
+              ),
+              placeholder: (_, _) => const ShimmerLogoPlaceholder(),
+              errorWidget: (_, _, _) => placeholder,
+            ),
     );
   }
+}
+
+/// The star of a channel in a list.
+class FavoriteButton extends StatelessWidget {
+  const FavoriteButton({
+    super.key,
+    required this.isFavorite,
+    required this.onPressed,
+    this.isOnSelected = false,
+    this.size = 44,
+  });
+
+  final bool isFavorite;
+  final VoidCallback onPressed;
+
+  /// Whether it is on the fill of the channel that is playing.
+  final bool isOnSelected;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final colors = FlowColors.of(context);
+    return IconButton(
+      icon: Icon(isFavorite ? Icons.star : Icons.star_border),
+      iconSize: 20,
+      color: isFavorite
+          ? colors.accent
+          : isOnSelected
+              ? colors.onSelected
+              : colors.muted,
+      tooltip: isFavorite ? l10n.removeFromFavorites : l10n.addToFavorites,
+      style: iconButtonStyle(context, size: size),
+      onPressed: onPressed,
+    );
+  }
+}
+
+/// For icon buttons of exactly [size], also on a PC, where they are smaller by
+/// default. They get a thick outline while they have the keyboard focus.
+ButtonStyle iconButtonStyle(BuildContext context, {double size = 44}) {
+  final outline = Theme.of(context).colorScheme.onSurface;
+  return IconButton.styleFrom(
+    minimumSize: Size.square(size),
+    padding: EdgeInsets.zero,
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    visualDensity: VisualDensity.standard,
+  ).copyWith(
+    side: WidgetStateProperty.resolveWith(
+      (states) => states.contains(WidgetState.focused)
+          ? BorderSide(color: outline, width: 2)
+          : null,
+    ),
+  );
 }

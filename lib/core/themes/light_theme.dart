@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'app_theme.dart';
+import 'flow_colors.dart';
 
 /// Light theme configuration
 class LightTheme {
@@ -18,15 +19,27 @@ class LightTheme {
       useMaterial3: true,
       brightness: Brightness.light,
       colorScheme: const ColorScheme.light(
-        primary: AppTheme.primaryColor,
+        primary: Color(0xFF4F46E5),
         secondary: AppTheme.secondaryColor,
         error: AppTheme.errorColor,
         surface: _surface,
+        surfaceContainerLow: _surface,
+        surfaceContainer: _background,
+        surfaceContainerHigh: Color(0xFFEDEDF0),
+        surfaceContainerHighest: _surfaceVariant,
+        secondaryContainer: Color(0xFFE4E6FB),
+        onSecondaryContainer: Color(0xFF312E81),
         onPrimary: Colors.white,
         onSecondary: Colors.white,
         onSurface: _onSurface,
+        onSurfaceVariant: _onSurfaceVariant,
+        // Left out, these two become pure black.
+        outline: Color(0xFFB4B4BD),
+        outlineVariant: Color(0xFFDEDEE3),
         onError: Colors.white,
       ),
+      dividerColor: const Color(0xFFDEDEE3),
+      extensions: const [FlowColors.light],
       scaffoldBackgroundColor: _background,
       appBarTheme: const AppBarTheme(
         backgroundColor: _surface,
@@ -47,7 +60,7 @@ class LightTheme {
         selectedTileColor: AppTheme.primaryColor,
       ),
       dividerTheme: const DividerThemeData(
-        color: _surfaceVariant,
+        color: Color(0xFFDEDEE3),
         thickness: 1,
       ),
       inputDecorationTheme: InputDecorationTheme(
@@ -71,7 +84,7 @@ class LightTheme {
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-          foregroundColor: AppTheme.primaryColor,
+          foregroundColor: const Color(0xFF4F46E5),
         ),
       ),
       iconTheme: const IconThemeData(

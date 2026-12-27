@@ -1,46 +1,144 @@
+import 'package:flowtv/core/themes/app_theme.dart';
+import 'package:flowtv/data/datasources/local/drift/app_database.dart'
+    show Channel;
 import 'package:flowtv/l10n/app_localizations.dart';
+import 'package:flowtv/presentation/providers/channel_panel_provider.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/screens/player/fullscreen_player_screen.dart';
+import 'package:flowtv/presentation/widgets/today/channel_panel.dart';
+import 'package:flowtv/presentation/widgets/today/event_tile.dart';
+import 'package:flowtv/presentation/widgets/video_player_controls.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../helpers/fake_player.dart';
+import '../helpers/today_fixtures.dart';
+
+class _Manager extends ChannelManager {
+  @override
+  Future<void> markAsWatched(int channelId) async {}
+}
 
 void main() {
   setUp(mockWakelock);
 
   final channel = testChannel(1, name: 'Test Channel');
-  const screen = Size(800, 600);
+  const screen = Size(1280, 800);
 
-  Future<PlayerControllerNotifier> pumpFullscreen(WidgetTester tester) async {
-    tester.view.physicalSize = screen;
+  final espn = listedChannel(
+    2,
+    'US: ESPN',
+    epgId: 'espn',
+    isFavorite: true,
+    lastWatched: testNow.subtract(const Duration(hours: 1)),
+  );
+  final news = listedChannel(
+    3,
+    'City News',
+    group: 'News',
+    lastWatched: testNow.subtract(const Duration(hours: 2)),
+  );
+  final raiders = testEvent(
+    'Las Vegas Raiders',
+    'Tennessee Titans',
+    feeds: 3,
+    firstChannel: 100,
+  );
+  final broncos =
+      testEvent('Denver Broncos', 'Kansas City Chiefs', firstChannel: 200);
+
+  late ProviderContainer container;
+
+  /// [host] is what the home screen does with the keyboard.
+  Future<PlayerControllerNotifier> pumpFullscreen(
+    WidgetTester tester, {
+    Size size = screen,
+    Channel? current,
+    double textScale = 1,
+    Widget Function(Widget child)? host,
+  }) async {
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = textScale;
     addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearAllTestValues);
 
-    final players = FakePlayers()..alive.add(channel.streamUrl);
-    final container = ProviderContainer(overrides: players.overrides);
+    final players = FakePlayers()
+      ..alive.addAll([
+        for (final playing in [
+          channel,
+          espn,
+          news,
+          for (final feed in [...raiders.feeds, ...broncos.feeds]) feed.channel,
+        ])
+          playing.streamUrl,
+      ]);
+    container = ProviderContainer(overrides: [
+      ...players.overrides,
+      ...todayOverrides(
+        events: [raiders, broncos],
+        channels: [espn, news],
+        programs: [
+          testProgram(
+            'espn',
+            'College Football',
+            start: testNow.subtract(const Duration(hours: 1)),
+            end: testNow.add(const Duration(hours: 1)),
+          ),
+        ],
+      ),
+      channelManagerProvider.overrideWithValue(_Manager()),
+    ]);
     addTearDown(container.dispose);
-    container.read(currentChannelProvider.notifier).select(channel);
+    container.read(currentChannelProvider.notifier).select(current ?? channel);
     final controller = container.read(playerControllerProvider.notifier);
 
+    const player = FullscreenPlayerScreen();
     await tester.pumpWidget(UncontrolledProviderScope(
       container: container,
-      child: const MaterialApp(
+      child: MaterialApp(
+        theme: AppTheme.darkTheme,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        home: FullscreenPlayerScreen(),
+        home: host?.call(player) ?? player,
       ),
     ));
+    await tester.pump();
     return controller;
   }
 
   /// Where the title is: on screen, or slid out above the top edge.
-  bool controlsShown(WidgetTester tester) =>
-      tester.getRect(find.text('Test Channel')).top >= 0;
+  bool controlsShown(WidgetTester tester) {
+    final title = tester.getRect(find.text('Test Channel'));
+    final mute = tester.getRect(find.byTooltip('Mute'));
+    final height = tester.view.physicalSize.height;
+    expect(title.top >= 0, mute.top < height, reason: 'both bars go together');
+    return title.top >= 0;
+  }
+
+  Future<void> wait(WidgetTester tester, int ms) async {
+    for (var i = 0; i < ms; i += 100) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+  }
+
+  Future<void> play(WidgetTester tester, PlayerControllerNotifier player) async {
+    player.playChannel(channel);
+    await wait(tester, 1000);
+  }
+
+  Future<void> finish(WidgetTester tester, PlayerControllerNotifier player) async {
+    player.stop();
+    await tester.pump(const Duration(seconds: 6));
+  }
+
+  Finder inPanel(Finder finder) =>
+      find.descendant(of: find.byType(ChannelPanel), matching: finder);
 
   testWidgets('the video fills the screen when nothing is overlaid',
       (tester) async {
@@ -49,11 +147,159 @@ void main() {
     expect(controlsShown(tester), isTrue);
   });
 
+  testWidgets('has every button', (tester) async {
+    await pumpFullscreen(tester);
+    for (final tooltip in [
+      'Add to Favorites',
+      'Play',
+      'Back to ESPN',
+      'Refresh Stream',
+      'Mute',
+      'Channel list',
+      'Quality & Settings',
+      'Exit fullscreen',
+    ]) {
+      expect(find.byTooltip(tooltip).hitTestable(), findsOneWidget,
+          reason: tooltip);
+    }
+    expect(find.byType(Slider), findsOneWidget);
+    expect(find.text('ESC to exit fullscreen'), findsOneWidget);
+  });
+
+  group('try another feed', () {
+    final button = find.byTooltip('Try another feed');
+
+    testWidgets('goes on to the next feed of the event', (tester) async {
+      final controller =
+          await pumpFullscreen(tester, current: raiders.feeds.first.channel);
+      for (final id in [101, 102, 100]) {
+        await tester.tap(button);
+        await wait(tester, 500);
+        expect(container.read(currentChannelProvider)?.id, id);
+      }
+      await finish(tester, controller);
+    });
+
+    testWidgets('is only there if there is one', (tester) async {
+      await pumpFullscreen(tester, current: broncos.feeds.first.channel);
+      expect(button, findsNothing);
+      container.read(currentChannelProvider.notifier).select(espn);
+      await tester.pump();
+      expect(button, findsNothing);
+    });
+
+    for (final (size, scale, hasList, hasLabel) in const [
+      (Size(1280, 752), 1.0, false, true),
+      (Size(1280, 752), 1.0, true, true),
+      (Size(1280, 752), 1.5, true, true),
+      (Size(960, 600), 1.0, false, true),
+      (Size(960, 600), 1.0, true, true),
+      (Size(960, 600), 1.5, false, true),
+      (Size(960, 600), 1.5, true, false),
+      (Size(800, 1232), 1.5, true, true),
+    ]) {
+      testWidgets(
+          'leaves room for the others at $size x $scale'
+          '${hasList ? ' next to the list' : ''}', (tester) async {
+        await pumpFullscreen(
+          tester,
+          size: size,
+          textScale: scale,
+          current: raiders.feeds.first.channel,
+        );
+        if (hasList) {
+          container.read(channelPanelOpenProvider.notifier).toggle();
+          await tester.pump();
+        }
+        var end = 0.0;
+        for (final tooltip in [
+          'Play',
+          'Back to ESPN',
+          'Try another feed',
+          'Refresh Stream',
+          'Mute',
+          hasList ? 'Close the channel list' : 'Channel list',
+          'Quality & Settings',
+          'Exit fullscreen',
+        ]) {
+          final found = find.descendant(
+            of: find.byType(VideoPlayerControls),
+            matching: find.byTooltip(tooltip),
+          );
+          expect(found.hitTestable(), findsOneWidget, reason: tooltip);
+          final rect = tester.getRect(found);
+          expect(rect.shortestSide, greaterThanOrEqualTo(48), reason: tooltip);
+          expect(rect.left, greaterThanOrEqualTo(end), reason: tooltip);
+          end = rect.right;
+        }
+        expect(end, lessThanOrEqualTo(tester.getRect(find.byType(Video)).right));
+        expect(
+          find.text('Try another feed'),
+          hasLabel ? findsOneWidget : findsNothing,
+        );
+      });
+    }
+  });
+
+  testWidgets('the hint about the ESC key can be read, and is only there while '
+      'it is right', (tester) async {
+    await pumpFullscreen(tester);
+    final hint = find.text('ESC to exit fullscreen');
+    final fill = tester.widget<Container>(
+      find.ancestor(of: hint, matching: find.byType(Container)).first,
+    );
+    // Over a white picture.
+    final background = Color.alphaBlend(
+      (fill.decoration! as BoxDecoration).color!,
+      Color.alphaBlend(overVideoShade, Colors.white),
+    );
+    // White on it has a contrast of 4.5.
+    expect(background.computeLuminance(), lessThan(0.183));
+
+    // Now the key closes the list.
+    container.read(channelPanelOpenProvider.notifier).toggle();
+    await tester.pump();
+    expect(hint, findsNothing);
+  });
+
+  testWidgets('a tap on the video hides the controls and brings them back',
+      (tester) async {
+    await pumpFullscreen(tester);
+    for (final isShown in [false, true]) {
+      await tester.tapAt(const Offset(640, 200));
+      await wait(tester, 800);
+      expect(controlsShown(tester), isShown);
+    }
+  });
+
+  testWidgets('a tap anywhere shows the controls, and another one hides them',
+      (tester) async {
+    final controller = await pumpFullscreen(tester);
+    await play(tester, controller);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(controlsShown(tester), isFalse);
+
+    Future<void> tap(Offset place) async {
+      // A finger that comes down in another place than before is first reported
+      // as moving there.
+      await tester.sendEventToBinding(PointerHoverEvent(position: place));
+      await tester.tapAt(place);
+      await tester.pump(kDoubleTapTimeout);
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+
+    await tap(const Offset(300, 250));
+    expect(controlsShown(tester), isTrue);
+    await tap(const Offset(500, 350));
+    expect(controlsShown(tester), isFalse);
+    await finish(tester, controller);
+  });
+
   testWidgets('controls hide during playback and return on mouse movement',
       (tester) async {
     final controller = await pumpFullscreen(tester);
-    controller.playChannel(channel);
-    await tester.pump(const Duration(seconds: 1));
+    await play(tester, controller);
     await tester.pump(const Duration(seconds: 4));
     await tester.pump(const Duration(milliseconds: 500));
     expect(controlsShown(tester), isFalse);
@@ -66,8 +312,7 @@ void main() {
     expect(controlsShown(tester), isTrue);
 
     await mouse.removePointer();
-    controller.stop();
-    await tester.pump(const Duration(seconds: 5));
+    await finish(tester, controller);
   });
 
   testWidgets('pressing a control twice quickly presses it twice',
@@ -85,8 +330,7 @@ void main() {
   testWidgets('controls stay up while one of them is being dragged',
       (tester) async {
     final controller = await pumpFullscreen(tester);
-    controller.playChannel(channel);
-    await tester.pump(const Duration(seconds: 1));
+    await play(tester, controller);
     final drag = await tester.startGesture(tester.getCenter(find.byType(Slider)));
     for (var i = 0; i < 50; i++) {
       await drag.moveBy(Offset(i.isEven ? 2 : -2, 0));
@@ -97,19 +341,241 @@ void main() {
     await tester.pump(const Duration(seconds: 4));
     await tester.pump(const Duration(milliseconds: 500));
     expect(controlsShown(tester), isFalse);
-    controller.stop();
-    await tester.pump(const Duration(seconds: 5));
+    await finish(tester, controller);
   });
 
   testWidgets('controls stay up while paused', (tester) async {
     final controller = await pumpFullscreen(tester);
-    controller.playChannel(channel);
-    await tester.pump(const Duration(seconds: 1));
+    await play(tester, controller);
     controller.pause();
     await tester.pump(const Duration(seconds: 10));
     await tester.pump(const Duration(milliseconds: 500));
     expect(controlsShown(tester), isTrue);
-    controller.stop();
-    await tester.pump(const Duration(seconds: 5));
+    await finish(tester, controller);
+  });
+
+  group('channel list', () {
+    Future<void> openList(WidgetTester tester) async {
+      await tester.tap(find.byTooltip('Channel list'));
+      await tester.pump();
+    }
+
+    testWidgets('makes the video narrower at once, without building it anew',
+        (tester) async {
+      await pumpFullscreen(tester);
+      final video = tester.element(find.byType(Video));
+      await openList(tester);
+      expect(tester.getRect(find.byType(Video)),
+          const Rect.fromLTWH(0, 0, 920, 800));
+      expect(tester.getRect(find.byType(ChannelPanel)),
+          const Rect.fromLTWH(920, 0, 360, 800));
+      expect(tester.element(find.byType(Video)), same(video));
+
+      for (final size in const [Size(1000, 700), Size(600, 800), screen]) {
+        tester.view.physicalSize = size;
+        await tester.pump();
+        expect(tester.element(find.byType(Video)), same(video));
+      }
+
+      await tester.tap(find.byTooltip('Close the channel list').first);
+      await tester.pump();
+      expect(find.byType(ChannelPanel), findsNothing);
+      expect(tester.getSize(find.byType(Video)), screen);
+      expect(tester.element(find.byType(Video)), same(video));
+    });
+
+    testWidgets('comes up from the bottom on an upright screen',
+        (tester) async {
+      await pumpFullscreen(tester, size: const Size(800, 1200));
+      final video = tester.element(find.byType(Video));
+      await openList(tester);
+      expect(tester.getRect(find.byType(Video)),
+          rectMoreOrLessEquals(const Rect.fromLTWH(0, 0, 800, 540)));
+      expect(tester.getRect(find.byType(ChannelPanel)),
+          rectMoreOrLessEquals(const Rect.fromLTWH(0, 540, 800, 660)));
+      expect(tester.element(find.byType(Video)), same(video));
+    });
+
+    testWidgets('stays open when something is played from it', (tester) async {
+      final controller =
+          await pumpFullscreen(tester, current: raiders.feeds[1].channel);
+      await openList(tester);
+      expect(
+        tester
+            .widgetList<EventTile>(inPanel(find.byType(EventTile)))
+            .map((tile) => (tile.event.title, tile.isPlaying)),
+        [('Raiders at Titans', true), ('Broncos at Chiefs', false)],
+      );
+
+      // Another feed than the first one is on. It stays.
+      await tester.tap(inPanel(find.text('Las Vegas Raiders')));
+      await wait(tester, 500);
+      expect(container.read(currentChannelProvider)?.id, 101);
+
+      await tester.tap(inPanel(find.text('Denver Broncos')));
+      await wait(tester, 500);
+      expect(container.read(currentChannelProvider)?.id, 200);
+      expect(find.byType(ChannelPanel), findsOneWidget);
+      await finish(tester, controller);
+    });
+
+    testWidgets('has favorites and recent channels with what is on',
+        (tester) async {
+      final controller = await pumpFullscreen(tester);
+      await openList(tester);
+      expect(inPanel(find.text('2')), findsOneWidget);
+      expect(inPanel(find.text('1')), findsOneWidget);
+
+      await tester.tap(inPanel(find.text('Favorites')));
+      await tester.pump();
+      expect(inPanel(find.text('ESPN')), findsOneWidget);
+      expect(inPanel(find.text('College Football, until 9:00 PM')),
+          findsOneWidget);
+      expect(inPanel(find.text('City News')), findsNothing);
+
+      await tester.tap(inPanel(find.text('Recent')));
+      await tester.pump();
+      expect(inPanel(find.text('ESPN')), findsOneWidget);
+      await tester.tap(inPanel(find.text('City News')));
+      await wait(tester, 500);
+      expect(container.read(currentChannelProvider)?.id, news.id);
+      expect(inPanel(find.text('Playing')), findsOneWidget);
+      await finish(tester, controller);
+    });
+
+    testWidgets('controls hide without it, but not while it is used',
+        (tester) async {
+      final controller = await pumpFullscreen(tester);
+      await play(tester, controller);
+      await openList(tester);
+
+      final finger = await tester.startGesture(
+        tester.getCenter(find.byType(ChannelPanel)),
+      );
+      for (var i = 0; i < 50; i++) {
+        await finger.moveBy(Offset(0, i.isEven ? 30 : -30));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(controlsShown(tester), isTrue);
+      await finger.up();
+
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(controlsShown(tester), isFalse);
+      expect(find.byType(ChannelPanel), findsOneWidget);
+      await finish(tester, controller);
+    });
+
+    testWidgets('is closed when fullscreen is left', (tester) async {
+      await pumpFullscreen(tester);
+      await openList(tester);
+      expect(container.read(channelPanelOpenProvider), isTrue);
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: const SizedBox(),
+      ));
+      expect(container.read(channelPanelOpenProvider), isFalse);
+    });
+
+    for (final size in const [Size(700, 500), Size(600, 800), screen]) {
+      testWidgets('has room for large texts at $size', (tester) async {
+        await pumpFullscreen(tester, size: size, textScale: 1.5);
+        await openList(tester);
+        await tester.tap(inPanel(find.text('Favorites')));
+        await tester.pump();
+        expect(find.byTooltip('Exit fullscreen').hitTestable(), findsOneWidget);
+      });
+    }
+  });
+
+  group('keyboard', () {
+    late List<LogicalKeyboardKey> heard;
+
+    /// Like the home screen: hears every key that nothing else has used.
+    Widget host(Widget child) => KeyboardListener(
+          focusNode: FocusNode(),
+          autofocus: true,
+          onKeyEvent: (event) {
+            if (event is KeyDownEvent) heard.add(event.logicalKey);
+          },
+          child: child,
+        );
+
+    setUp(() => heard = []);
+
+    Future<void> press(WidgetTester tester, LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key);
+      await tester.pump();
+    }
+
+    /// Press Tab until the widget found by [target] has the focus.
+    Future<void> tabTo(WidgetTester tester, Finder target) async {
+      bool hasFocus() => find
+          .descendant(
+            of: target,
+            matching: find.byWidgetPredicate(
+              (widget) => widget is Focus && widget.focusNode == primaryFocus,
+            ),
+          )
+          .evaluate()
+          .isNotEmpty;
+      bool isFocused() {
+        final focused = primaryFocus?.context;
+        if (focused == null) return false;
+        final wanted = target.evaluate().toSet();
+        var found = hasFocus();
+        focused.visitAncestorElements((element) {
+          if (wanted.contains(element)) found = true;
+          return !found;
+        });
+        return found;
+      }
+
+      for (var i = 0; i < 30 && !isFocused(); i++) {
+        await press(tester, LogicalKeyboardKey.tab);
+      }
+      expect(isFocused(), isTrue);
+    }
+
+    testWidgets('opens the list, plays from it and closes it', (tester) async {
+      final controller = await pumpFullscreen(tester, host: host);
+      await tabTo(tester, find.byTooltip('Channel list'));
+      await press(tester, LogicalKeyboardKey.enter);
+      expect(find.byType(ChannelPanel), findsOneWidget);
+
+      await tabTo(tester, inPanel(find.widgetWithText(EventTile, 'Denver Broncos')));
+      await press(tester, LogicalKeyboardKey.space);
+      await wait(tester, 500);
+      expect(container.read(currentChannelProvider)?.id, 200);
+      expect(heard, isNot(contains(LogicalKeyboardKey.space)));
+
+      await press(tester, LogicalKeyboardKey.escape);
+      expect(find.byType(ChannelPanel), findsNothing);
+      expect(heard, isNot(contains(LogicalKeyboardKey.escape)));
+      // Now it leaves fullscreen, which is up to the home screen.
+      await press(tester, LogicalKeyboardKey.escape);
+      expect(heard, contains(LogicalKeyboardKey.escape));
+      await finish(tester, controller);
+    });
+
+    testWidgets('does not press buttons that are hidden', (tester) async {
+      final controller = await pumpFullscreen(tester, host: host);
+      await play(tester, controller);
+      await tabTo(tester, find.byTooltip('Mute'));
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(controlsShown(tester), isFalse);
+
+      await press(tester, LogicalKeyboardKey.enter);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(container.read(playerControllerProvider).isMuted, isFalse);
+      expect(controlsShown(tester), isTrue);
+
+      heard.clear();
+      await press(tester, LogicalKeyboardKey.space);
+      expect(heard, [LogicalKeyboardKey.space],
+          reason: 'the home screen pauses with it');
+      await finish(tester, controller);
+    });
   });
 }
