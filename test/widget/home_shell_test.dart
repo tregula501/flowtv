@@ -13,8 +13,7 @@ import 'package:flowtv/presentation/providers/channel_provider.dart';
 import 'package:flowtv/presentation/providers/epg_provider.dart';
 import 'package:flowtv/presentation/providers/event_list_updater.dart';
 import 'package:flowtv/presentation/providers/guide_provider.dart';
-import 'package:flowtv/presentation/providers/player_provider.dart'
-    hide PlayerState;
+import 'package:flowtv/presentation/providers/player_provider.dart';
 import 'package:flowtv/presentation/providers/playlist_provider.dart';
 import 'package:flowtv/presentation/providers/watch_controller.dart';
 import 'package:flowtv/presentation/screens/home/guide_view.dart';
@@ -28,6 +27,7 @@ import 'package:flowtv/presentation/widgets/category_sidebar.dart';
 import 'package:flowtv/presentation/widgets/channel_grid.dart';
 import 'package:flowtv/presentation/widgets/common/skeleton.dart';
 import 'package:flowtv/presentation/widgets/guide/guide_list.dart';
+import 'package:flowtv/presentation/widgets/today/channel_panel.dart';
 import 'package:flowtv/presentation/widgets/today/event_tile.dart';
 import 'package:flowtv/presentation/widgets/today/league_filter.dart';
 import 'package:flowtv/presentation/widgets/today/search_results.dart';
@@ -1036,6 +1036,46 @@ void main() {
       await _press(tester, LogicalKeyboardKey.escape);
       expect(_isFullscreen(container), isFalse);
       expect(find.byType(PlayerScreen), findsOneWidget);
+    });
+
+    testWidgets('C takes the keyboard to the channel list, and everything '
+        'still works there', (tester) async {
+      final container = await _pump(tester, const HomeScreen());
+      container.read(currentChannelProvider.notifier).select(_espn);
+      await tester.pump();
+      await _press(tester, LogicalKeyboardKey.keyF);
+
+      bool isInList() =>
+          FocusManager.instance.primaryFocus!.context!
+              .findAncestorWidgetOfExactType<ChannelPanel>() !=
+          null;
+      PlayerState state() => container.read(playerControllerProvider);
+      await _press(tester, LogicalKeyboardKey.keyC);
+      expect(isInList(), isTrue);
+      await _press(tester, LogicalKeyboardKey.space);
+      expect(state().isActive, isTrue);
+      await _press(tester, LogicalKeyboardKey.space);
+      expect(state().isActive, isFalse);
+      await _press(tester, LogicalKeyboardKey.keyM);
+      expect(state().isMuted, isTrue);
+
+      await _press(tester, LogicalKeyboardKey.tab);
+      final button = FocusManager.instance.primaryFocus!.context!
+          .findAncestorWidgetOfExactType<FilterButton>();
+      expect(button?.label, 'On now');
+
+      for (final key in [LogicalKeyboardKey.keyC, LogicalKeyboardKey.escape]) {
+        await _press(tester, key);
+        expect(container.read(channelPanelOpenProvider), isFalse);
+        await _press(tester, LogicalKeyboardKey.keyC);
+        expect(isInList(), isTrue);
+      }
+      await _press(tester, LogicalKeyboardKey.keyF);
+      expect(_isFullscreen(container), isFalse);
+      await _press(tester, LogicalKeyboardKey.keyM);
+      expect(state().isMuted, isFalse);
+      container.read(playerControllerProvider.notifier).stop();
+      await tester.pump(const Duration(seconds: 5));
     });
 
     testWidgets('leaving fullscreen closes the channel list', (tester) async {

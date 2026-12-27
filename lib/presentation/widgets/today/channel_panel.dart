@@ -170,47 +170,51 @@ class _ChannelPanelState extends ConsumerState<ChannelPanel> {
           const SingleActivator(LogicalKeyboardKey.escape): _isOpen.close,
         },
         child: FocusTraversalGroup(
-          child: Material(
-            color: FlowColors.of(context).bar,
-            child: SafeArea(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 10, 4, 6),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: Wrap(
-                            spacing: 8,
-                            children: [
-                              button(_Tab.onNow, l10n.onNow, onNow.length),
-                              button(
-                                _Tab.favorites,
-                                l10n.favorites,
-                                favorites.length,
-                              ),
-                              button(_Tab.recent, l10n.recent),
-                            ],
+          child: Focus(
+            focusNode: ref.watch(channelPanelFocusProvider),
+            includeSemantics: false,
+            child: Material(
+              color: FlowColors.of(context).bar,
+              child: SafeArea(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 10, 4, 6),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Wrap(
+                              spacing: 8,
+                              children: [
+                                button(_Tab.onNow, l10n.onNow, onNow.length),
+                                button(
+                                  _Tab.favorites,
+                                  l10n.favorites,
+                                  favorites.length,
+                                ),
+                                button(_Tab.recent, l10n.recent),
+                              ],
+                            ),
                           ),
-                        ),
-                        PlayerButtonTheme(
-                          child: IconButton(
-                            icon: const Icon(Icons.close),
-                            tooltip: l10n.closeChannelList,
-                            onPressed: _isOpen.close,
+                          PlayerButtonTheme(
+                            child: IconButton(
+                              icon: const Icon(Icons.close),
+                              tooltip: l10n.closeChannelList,
+                              onPressed: _isOpen.close,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  Expanded(
-                    child: entries.isEmpty
-                        ? _Nothing(nothing)
-                        : _list(tab, entries),
-                  ),
-                ],
+                    Expanded(
+                      child: entries.isEmpty
+                          ? _Nothing(nothing)
+                          : _list(tab, entries),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
