@@ -3,18 +3,21 @@ import 'package:flowtv/core/themes/app_theme.dart';
 import 'package:flowtv/core/themes/flow_colors.dart';
 import 'package:flowtv/data/datasources/local/drift/app_database.dart'
     show Channel, EpgProgram, Playlist, PlaylistType;
+import 'package:flowtv/domain/entities/guide.dart';
 import 'package:flowtv/domain/entities/sport_event.dart';
 import 'package:flowtv/domain/services/cast_types.dart';
 import 'package:flowtv/l10n/app_localizations.dart';
 import 'package:flowtv/presentation/providers/cast_provider.dart';
 import 'package:flowtv/presentation/providers/channel_panel_provider.dart';
 import 'package:flowtv/presentation/providers/channel_provider.dart';
+import 'package:flowtv/presentation/providers/epg_provider.dart';
 import 'package:flowtv/presentation/providers/event_list_updater.dart';
+import 'package:flowtv/presentation/providers/guide_provider.dart';
 import 'package:flowtv/presentation/providers/player_provider.dart'
     hide PlayerState;
 import 'package:flowtv/presentation/providers/playlist_provider.dart';
 import 'package:flowtv/presentation/providers/watch_controller.dart';
-import 'package:flowtv/presentation/screens/epg_guide/epg_guide_screen.dart';
+import 'package:flowtv/presentation/screens/home/guide_view.dart';
 import 'package:flowtv/presentation/screens/home/home_screen.dart';
 import 'package:flowtv/presentation/screens/home/mobile_home_screen.dart';
 import 'package:flowtv/presentation/screens/home/today_view.dart';
@@ -24,7 +27,9 @@ import 'package:flowtv/presentation/screens/settings/settings_screen.dart';
 import 'package:flowtv/presentation/widgets/category_sidebar.dart';
 import 'package:flowtv/presentation/widgets/channel_grid.dart';
 import 'package:flowtv/presentation/widgets/common/skeleton.dart';
+import 'package:flowtv/presentation/widgets/guide/guide_list.dart';
 import 'package:flowtv/presentation/widgets/today/event_tile.dart';
+import 'package:flowtv/presentation/widgets/today/league_filter.dart';
 import 'package:flowtv/presentation/widgets/today/search_results.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -35,6 +40,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shimmer/shimmer.dart';
 
 import '../helpers/fake_player.dart';
+import '../helpers/guide_view_fixtures.dart';
 import '../helpers/test_database.dart';
 import '../helpers/today_fixtures.dart';
 
@@ -68,6 +74,23 @@ class _FakeUpdater extends Fake implements EventListUpdater {
   }
 }
 
+/// Downloads the guide for a second, and fails.
+class _FakeEpgManager extends Fake implements EpgManager {
+  _FakeEpgManager(this._ref);
+
+  final Ref _ref;
+  int calls = 0;
+
+  @override
+  Future<void> fetchEpg() async {
+    calls++;
+    final loading = _ref.read(epgLoadingProvider.notifier)..setLoading(true);
+    await Future<void>.delayed(const Duration(seconds: 1));
+    loading.setLoading(false);
+    throw Exception('No answer');
+  }
+}
+
 final _casting = CastState(
   isSupported: true,
   sessionState: CastSessionState(
@@ -91,12 +114,14 @@ class _Cast extends CastControllerNotifier {
 Override _cast({CastState initial = const CastState(isSupported: true)}) =>
     castControllerProvider.overrideWith(() => _Cast(initial));
 
-Playlist _playlist({DateTime? lastRefresh}) => Playlist(
+Playlist _playlist({DateTime? lastRefresh, DateTime? epgUpdatedAt}) => Playlist(
       id: 1,
       name: 'My playlist',
       url: 'http://example.com/list.m3u',
+      epgUrl: 'http://example.com/guide.xml',
       type: PlaylistType.m3u,
       lastRefresh: lastRefresh,
+      epgUpdatedAt: epgUpdatedAt,
       channelCount: 1,
       isActive: true,
       createdAt: testNow,
@@ -159,6 +184,29 @@ final _lakers = testEvent(
 );
 
 final _channels = [_espn, _movies, _arts, _idleSlot, _redZone];
+
+/// The guide knows two of the channels, and enough others to scroll.
+final _guide = guideOverrides(
+  stations: AsyncData([
+    GuideStation(guideId: 'espn', channels: [_espn]),
+    GuideStation(guideId: 'movies', channels: [_movies]),
+    for (var i = 0; i < 40; i++) testStation(2000 + i, 'Station $i'),
+  ]),
+  programs: [
+    for (final (guideId, title) in [
+      ('espn', 'Bowl game'),
+      ('movies', 'Casablanca'),
+      for (var i = 0; i < 40; i++) ('station${2000 + i}', 'Program $i'),
+    ])
+      for (final day in [0, 1])
+        testProgram(
+          guideId,
+          day == 0 ? title : '$title tomorrow',
+          start: testNow.add(Duration(days: day, hours: -1)),
+          end: testNow.add(Duration(days: day, hours: 2)),
+        ),
+  ],
+);
 final _events = [_raiders, _blazers, _packers, _lakers];
 
 Future<ProviderContainer> _pump(
@@ -173,6 +221,7 @@ Future<ProviderContainer> _pump(
   List<EpgProgram> programs = const [],
   DateTime? now,
   DateTime? lastRefresh,
+  DateTime? epgUpdatedAt,
   bool hasPlaylist = true,
   Set<int> finished = const {},
   List<Override> overrides = const [],
@@ -196,8 +245,10 @@ Future<ProviderContainer> _pump(
         finished: finished,
         now: now,
       ),
-      playlistsProvider.overrideWith((ref) => Stream.value(
-          [if (hasPlaylist) _playlist(lastRefresh: lastRefresh)])),
+      playlistsProvider.overrideWith((ref) => Stream.value([
+            if (hasPlaylist)
+              _playlist(lastRefresh: lastRefresh, epgUpdatedAt: epgUpdatedAt),
+          ])),
       watchControllerProvider.overrideWith(_FakeWatchController.new),
       ...overrides,
     ],
@@ -391,24 +442,18 @@ void main() {
       expect(find.text('No favorites yet'), findsOneWidget);
     });
 
-    testWidgets('opens the guide and the settings as pages of their own',
-        (tester) async {
+    testWidgets('opens the settings as a page of their own', (tester) async {
       useTestDatabase();
       await _pump(tester, const HomeScreen());
-      for (final (label, page) in [
-        ('TV Guide', EpgGuideScreen),
-        ('Settings', SettingsScreen),
-      ]) {
-        await tester.tap(_inSidebar(label));
-        await tester.pump();
-        await tester.pump(const Duration(seconds: 1));
-        expect(find.byType(page), findsOneWidget);
-        await tester.pageBack();
-        await tester.pump();
-        await tester.pump(const Duration(seconds: 1));
-        expect(find.byType(page), findsNothing);
-        expect(find.byType(TodayView), findsOneWidget);
-      }
+      await tester.tap(_inSidebar('Settings'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(SettingsScreen), findsOneWidget);
+      await tester.pageBack();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(SettingsScreen), findsNothing);
+      expect(find.byType(TodayView), findsOneWidget);
     });
 
     testWidgets('puts the names under the icons where room is short',
@@ -437,6 +482,188 @@ void main() {
       await tester.pump();
       expect(container.read(selectedGroupProvider), 'Arts');
       semantics.dispose();
+    });
+  });
+
+  group('TV guide', () {
+    bool isSelected(WidgetTester tester, String label) =>
+        tester
+            .widget<Pressable>(find.ancestor(
+                of: _inSidebar(label), matching: find.byType(Pressable)))
+            .isSelected ??
+        false;
+
+    testGuide('is a page like the others', (tester) async {
+      await _pump(
+        tester,
+        const HomeScreen(),
+        overrides: _guide,
+        epgUpdatedAt: DateTime.now().subtract(const Duration(hours: 5)),
+      );
+      expect(isSelected(tester, 'TV Guide'), isFalse);
+      await tester.tap(_inSidebar('TV Guide'));
+      await tester.pump();
+      expect(find.byType(GuideView), findsOneWidget);
+      expect(tester.widget<GuideView>(find.byType(GuideView)).compact, isFalse);
+      expect(find.byType(TodayView), findsNothing);
+      expect(find.byType(CategorySidebar), findsOneWidget);
+      expect(isSelected(tester, 'TV Guide'), isTrue);
+      expect(isSelected(tester, 'Today'), isFalse);
+      expect(find.text('TV Guide'), findsNWidgets(2));
+      expect(find.text('42 stations, updated 5h ago'), findsOneWidget);
+
+      await tester.tap(_inSidebar('Today'));
+      await tester.pump();
+      expect(find.byType(GuideView), findsNothing);
+      expect(isSelected(tester, 'TV Guide'), isFalse);
+    });
+
+    testGuide('says nothing about stations before they are there',
+        (tester) async {
+      final container = await _pump(
+        tester,
+        const HomeScreen(),
+        overrides: guideOverrides(stations: const AsyncLoading()),
+        epgUpdatedAt: DateTime.now(),
+      );
+      container.read(selectedGroupProvider.notifier).select(guideFilterKey);
+      await tester.pump();
+      expect(find.textContaining('station'), findsNothing);
+      expect(find.textContaining('updated'), findsNothing);
+      // The title stands where it will be.
+      final y = tester.getTopLeft(find.text('TV Guide').last).dy;
+      await tester.pumpWidget(const SizedBox());
+      final other =
+          await _pump(tester, const HomeScreen(), overrides: _guide);
+      other.read(selectedGroupProvider.notifier).select(guideFilterKey);
+      await tester.pump();
+      expect(find.text('42 stations'), findsOneWidget);
+      expect(tester.getTopLeft(find.text('TV Guide').last).dy, y);
+    });
+
+    testGuide('leaves the player alone', (tester) async {
+      for (final size in [_pc, _uprightTablet]) {
+        final container = await _pump(
+          tester,
+          const HomeScreen(),
+          size: size,
+          overrides: _guide,
+        );
+        container.read(currentChannelProvider.notifier).select(_espn);
+        await tester.pump();
+        final player = tester.element(find.byType(PlayerScreen));
+        final video = tester.element(find.byType(PlayerVideo));
+        final place = tester.getRect(find.byType(PlayerScreen));
+        for (final group in [
+          guideFilterKey,
+          todayFilterKey,
+          guideFilterKey,
+          null,
+          guideFilterKey,
+          'Arts',
+        ]) {
+          container.read(selectedGroupProvider.notifier).select(group);
+          await tester.pump();
+          expect(find.byType(GuideView),
+              findsNWidgets(group == guideFilterKey ? 1 : 0));
+          expect(tester.element(find.byType(PlayerScreen)), same(player));
+          expect(tester.element(find.byType(PlayerVideo)), same(video));
+          expect(tester.getRect(find.byType(PlayerScreen)), place);
+        }
+        expect(_watched(container), isEmpty);
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
+    testGuide('stays next to the player that it opens', (tester) async {
+      final container = await _pump(
+        tester,
+        const HomeScreen(),
+        size: _uprightTablet,
+        platform: TargetPlatform.android,
+        overrides: _guide,
+      );
+      container.read(currentChannelProvider.notifier).select(_arts);
+      container.read(selectedGroupProvider.notifier).select(guideFilterKey);
+      await tester.pump();
+      await tester.pump();
+      await tester.tap(find.text('Casablanca'));
+      await tester.pump(const Duration(seconds: 1));
+      expect(_watched(container), [_movies.id]);
+      expect(find.byType(GuideView), findsOneWidget);
+      expect(find.byType(PlayerScreen), findsOneWidget);
+    });
+
+    testGuide('can be searched from, and is there again afterwards',
+        (tester) async {
+      final container =
+          await _pump(tester, const HomeScreen(), overrides: _guide);
+      container.read(selectedGroupProvider.notifier).select(guideFilterKey);
+      await tester.pump();
+      await _search(tester, 'titans');
+      expect(find.byType(SearchResults), findsOneWidget);
+      expect(find.byType(GuideView), findsNothing);
+      expect(isSelected(tester, 'TV Guide'), isFalse);
+      await _press(tester, LogicalKeyboardKey.escape);
+      expect(find.byType(GuideView), findsOneWidget);
+
+      await _search(tester, 'titans');
+      await tester.tap(_inSidebar('TV Guide'));
+      await tester.pump();
+      expect(find.byType(GuideView), findsOneWidget);
+      expect(find.text('titans'), findsNothing);
+    });
+
+    testGuide('can be updated, and says if that fails', (tester) async {
+      final container = await _pump(
+        tester,
+        const HomeScreen(),
+        overrides: [
+          ..._guide,
+          epgManagerProvider.overrideWith(_FakeEpgManager.new),
+        ],
+      );
+      await tester.tap(_inSidebar('TV Guide'));
+      await tester.pump();
+      expect(find.byTooltip('Update the list of games'), findsNothing);
+      final button = find.byTooltip('Update the TV guide');
+      expect(tester.getSize(button).shortestSide, greaterThanOrEqualTo(44));
+      await tester.tap(button);
+      await tester.pump();
+      final progress = find.descendant(
+        of: button,
+        matching: find.byType(CircularProgressIndicator),
+      );
+      expect(progress, findsOneWidget);
+      await tester.tap(button);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect((container.read(epgManagerProvider) as _FakeEpgManager).calls, 1);
+      expect(progress, findsNothing);
+      expect(
+          find.textContaining('Could not update the TV guide'), findsOneWidget);
+    });
+
+    testGuide('back leaves the app from it', (tester) async {
+      var exits = 0;
+      final container = await _pump(
+        tester,
+        TouchHome(onExit: () => exits++),
+        size: _tablet,
+        platform: TargetPlatform.android,
+        overrides: _guide,
+      );
+      container.read(selectedGroupProvider.notifier).select(guideFilterKey);
+      container.read(currentChannelProvider.notifier).select(_espn);
+      await tester.pump();
+      await _goBack(tester);
+      expect(container.read(currentChannelProvider), isNull);
+      expect(find.byType(GuideView), findsOneWidget);
+      expect(exits, 0);
+      await _goBack(tester);
+      expect(exits, 1);
+      expect(container.read(selectedGroupProvider), guideFilterKey);
+      await tester.pump(const Duration(seconds: 5));
     });
   });
 
@@ -1415,21 +1642,33 @@ void main() {
       ));
       await tester.pump();
       expect(find.text('Add Playlist'), findsOneWidget, reason: label);
-      expect(find.widgetWithText(AppBar, label), findsOneWidget);
+      expect(
+        find.widgetWithText(AppBar, label == 'Guide' ? 'TV Guide' : label),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('Update the TV guide'), findsNothing);
     }
   });
 
   group('large texts', () {
     for (final size in [_pc, _uprightTablet]) {
-      testWidgets('fit on $size', (tester) async {
+      testGuide('fit on $size', (tester) async {
         final container = await _pump(
           tester,
           const HomeScreen(),
           size: size,
           textScale: 1.5,
           lastRefresh: DateTime.now(),
+          epgUpdatedAt: DateTime.now(),
+          overrides: _guide,
         );
-        for (final group in [todayFilterKey, null, 'NFL', favoritesFilterKey]) {
+        for (final group in [
+          todayFilterKey,
+          guideFilterKey,
+          null,
+          'NFL',
+          favoritesFilterKey,
+        ]) {
           container.read(selectedGroupProvider.notifier).select(group);
           await tester.pump();
           expect(tester.takeException(), isNull, reason: '$group');
@@ -1493,8 +1732,7 @@ void main() {
       expect(find.text('Red Zone'), findsOneWidget);
     });
 
-    testWidgets('leaves the app bar to the guide and the settings',
-        (tester) async {
+    testWidgets('leaves the app bar to the settings', (tester) async {
       useTestDatabase();
       await pumpPhone(tester);
       await tester.tap(tab('Settings'));
@@ -1502,13 +1740,105 @@ void main() {
       expect(find.byType(SettingsScreen), findsOneWidget);
       expect(find.byType(AppBar), findsOneWidget);
       expect(find.byTooltip('Search'), findsNothing);
-
-      await tester.tap(tab('Guide'));
-      await tester.pump();
-      expect(find.byType(EpgGuideScreen), findsOneWidget);
-      expect(find.byType(AppBar), findsOneWidget);
+      expect(find.byTooltip('Update the TV guide'), findsNothing);
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 1));
+    });
+
+    testGuide('has the guide as a list, with search and update',
+        (tester) async {
+      final container = await _pump(
+        tester,
+        const MobileHomeScreen(),
+        size: _phone,
+        platform: TargetPlatform.android,
+        overrides: [
+          ..._guide,
+          epgManagerProvider.overrideWith(_FakeEpgManager.new),
+        ],
+      );
+      expect(find.byTooltip('Update the TV guide'), findsNothing);
+      await tester.tap(tab('Guide'));
+      await tester.pump();
+      await tester.pump();
+      expect(
+          tester.widget<GuideView>(find.byType(GuideView)).compact, isTrue);
+      expect(find.byType(GuideList), findsOneWidget);
+      expect(inAppBar('TV Guide'), findsOneWidget);
+      expect(find.byType(AppBar), findsOneWidget);
+
+      final update = find.byTooltip('Update the TV guide');
+      expect(tester.getSize(update).shortestSide, greaterThanOrEqualTo(48));
+      await tester.tap(update);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect((container.read(epgManagerProvider) as _FakeEpgManager).calls, 1);
+      expect(
+          find.textContaining('Could not update the TV guide'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Search'));
+      await tester.pump();
+      expect(find.byType(GuideView), findsOneWidget,
+          reason: 'nothing to search for yet');
+      await _search(tester, 'titans');
+      expect(find.byType(SearchResults), findsOneWidget);
+      expect(find.byType(GuideView), findsNothing);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pump();
+      expect(find.byType(GuideView), findsOneWidget);
+      expect(inAppBar('TV Guide'), findsOneWidget);
+    });
+
+    testGuide('comes back to the same place and time of the guide',
+        (tester) async {
+      var exits = 0;
+      final container = await _pump(
+        tester,
+        TouchHome(onExit: () => exits++),
+        size: _phone,
+        platform: TargetPlatform.android,
+        overrides: _guide,
+      );
+      await tester.tap(tab('Guide'));
+      await tester.pump();
+      await tester.pump();
+      final tomorrow = find.widgetWithText(FilterButton, 'Sun 8:00 PM');
+      await tester.ensureVisible(tomorrow);
+      await tester.tap(tomorrow);
+      await tester.pump();
+      await tester.pump();
+      ScrollPosition position() => tester
+          .state<ScrollableState>(find.descendant(
+            of: find.byType(GuideList),
+            matching: find.byType(Scrollable),
+          ))
+          .position;
+      position().jumpTo(1000);
+      await tester.pump();
+
+      // It is on tomorrow, so there is more about it first.
+      await tester.tap(find.textContaining(RegExp(r'^Program \d+ tomorrow$')).at(4));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(find.textContaining('Watch Station'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(_watched(container), hasLength(1));
+      expect(find.byType(GuideView), findsNothing);
+
+      // Long enough for what was read to be forgotten.
+      await tester.pump(const Duration(minutes: 1));
+      await _goBack(tester);
+      await tester.pump();
+      expect(container.read(currentChannelProvider), isNull);
+      expect(find.byType(GuideList), findsOneWidget);
+      expect(position().pixels, 1000);
+      expect(container.read(guideTimeProvider), DateTime(2026, 12, 27, 20));
+      expect(find.textContaining('tomorrow'), findsWidgets);
+      expect(exits, 0);
+      await _goBack(tester);
+      expect(exits, 1);
+      await tester.pump(const Duration(seconds: 5));
     });
 
     testWidgets('has a way out of Today without games', (tester) async {

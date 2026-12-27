@@ -37,6 +37,9 @@ const String favoritesFilterKey = '__FAVORITES__';
 /// Selects the Today screen instead of a list of channels.
 const String todayFilterKey = '__TODAY__';
 
+/// Selects the TV guide instead of a list of channels.
+const String guideFilterKey = '__GUIDE__';
+
 /// Selected group notifier - migrated to Riverpod 3.x
 class SelectedGroupNotifier extends Notifier<String?> {
   @override
@@ -45,6 +48,7 @@ class SelectedGroupNotifier extends Notifier<String?> {
     ref.listen(channelsProvider, (_, stored) {
       final isCategory = state != null &&
           state != todayFilterKey &&
+          state != guideFilterKey &&
           state != favoritesFilterKey;
       // There are none as long as the playlist is loading.
       final channels = stored.value ?? const [];
@@ -77,7 +81,9 @@ final filteredChannelsProvider = Provider<List<Channel>>((ref) {
 
   return channelsAsync.whenOrNull(
         data: (channels) {
-          if (selectedGroup == null || selectedGroup == todayFilterKey) {
+          if (selectedGroup == null ||
+              selectedGroup == todayFilterKey ||
+              selectedGroup == guideFilterKey) {
             return channels;
           }
           if (selectedGroup == favoritesFilterKey) {

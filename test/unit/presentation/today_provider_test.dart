@@ -389,6 +389,32 @@ void main() {
       await waitUntil(() => container.read(todayScheduleProvider).hasError);
     });
 
+    test('the hour is the one it is, also when the clocks change', () {
+      for (var i = 0; i < 24 * 370 * 4; i++) {
+        final time = DateTime(2026)
+            .add(const Duration(minutes: 15) * i + const Duration(seconds: 7));
+        final hour = hourOf(time);
+        expect(hour.isAfter(time), isFalse);
+        expect(time.difference(hour), lessThan(const Duration(hours: 1)),
+            reason: '$time');
+        expect((hour.minute, hour.second), (0, 0));
+      }
+    });
+
+    test('a copy with the same content is not a change', () {
+      EpgProgram news() => testProgram('a', 'News',
+          start: testNow, end: testNow.add(const Duration(hours: 1)));
+      expect(Content({'a': news()}), Content({'a': news()}));
+      expect(Content({'a': news()}), isNot(Content({'b': news()})));
+      expect(Content({'a': news()}),
+          isNot(Content({'a': news().copyWith(title: 'More')})));
+      expect(Content([news()]), Content([news()]));
+      expect(Content([news()]), isNot(Content([news(), news()])));
+      expect(Content([news()]).hashCode, Content([news()]).hashCode);
+      expect(const Content<List<int>?>(null), const Content<List<int>?>(null));
+      expect(const Content<List<int>?>(null), isNot(const Content<List<int>?>([])));
+    });
+
     test('the time stops with the app', () {
       fakeAsync((async) {
         final container = ProviderContainer();

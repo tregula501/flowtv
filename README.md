@@ -11,7 +11,7 @@ A modern, cross-platform IPTV streaming application with EPG (Electronic Program
 ### Core Features
 - **M3U Playlist Support** - Import playlists via URL, edit metadata, and manage multiple profiles
 - **Xtream Codes API** - Full support for Live TV, VOD, and Series
-- **EPG Integration** - XMLTV guide with program schedules and progress tracking
+- **EPG Integration** - Program schedules from XMLTV guides, updated automatically
 - **Multi-Playlist Profiles** - Switch between different IPTV providers
 - **Batch Import Optimization** - Fast playlist and EPG loading with real-time progress
 
@@ -24,6 +24,7 @@ A modern, cross-platform IPTV streaming application with EPG (Electronic Program
 
 ### User Experience
 - **Today Screen** - Opens with the games that are on now, later today and tomorrow, found in the channel names of your playlist and in the TV guide. Each game lists all channels that show it, so you can try another feed when one freezes
+- **TV Guide** - What is on now and in the evenings to come, on the stations of your playlist that have a guide. A table on PCs and tablets, also next to the player, and a list where there is less room. Games are named by their teams where the channel names or the guide tell them
 - **TiviMate-Inspired UI** - Clean, intuitive interface with dark and light themes
 - **Progress Indicators** - Real-time progress bars for EPG and playlist loading
 - **Playlist Management** - Edit, refresh, and manage playlists with visual feedback
@@ -118,10 +119,8 @@ flutter build windows --release
 ### Loading EPG
 
 1. Ensure your playlist has an EPG URL configured (auto-detected or manually set)
-2. Go to **Settings** > **EPG**
-3. Click the refresh button to load the TV guide
-4. Watch the real-time progress bar showing programs being imported
-5. Set auto-refresh interval for automatic updates
+2. The guide is downloaded by itself and shown under **TV Guide**. The refresh button next to its title downloads it again
+3. **Settings** > **TV Guide (EPG)** shows the progress of a download and sets how often the guide is updated
 
 ### Keyboard Shortcuts (Desktop)
 
@@ -135,6 +134,7 @@ flutter build windows --release
 | `A` | Change the Aspect Ratio |
 | `P` | Picture-in-Picture |
 | `Ctrl+F` | Search |
+| Arrow Keys, `Enter` | Move Through the TV Guide, Watch or Read About a Program |
 | `Esc` | Clear the Search, Close the Channel List, Exit Fullscreen |
 | `1-4` | Choose which Channel You Hear (in Multi-View) |
 
@@ -155,7 +155,7 @@ lib/
 │   └── services/   # Cast, FFmpeg, player services
 ├── presentation/   # UI screens, widgets, providers
 │   ├── providers/  # Riverpod state management
-│   ├── screens/    # App screens (home, player, EPG, settings, etc.)
+│   ├── screens/    # App screens (home, player, settings, etc.)
 │   └── widgets/    # Reusable UI components
 ├── l10n/           # Localization files
 └── platform/       # Platform-specific code
@@ -230,7 +230,7 @@ We welcome contributions! Please see [CONTRIBUTING.md](docs/CONTRIBUTING.md) for
 - [x] Phase 2: EPG & Xtream Codes
   - XMLTV EPG parsing and storage (Drift database)
   - Batch import optimization with progress tracking
-  - EPG grid view UI with synchronized scrolling and live highlighting
+  - TV guide as a table with stations and times that stay in view, and as a list on phones
   - Xtream Codes API integration (live TV, VOD, series)
   - Buffer size configuration and auto-retry on stream failures
 - [x] Phase 3: DVR & Multi-view

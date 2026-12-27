@@ -10,7 +10,6 @@ import '../../l10n/app_localizations.dart';
 import '../providers/channel_provider.dart';
 import '../providers/playlist_provider.dart';
 import '../providers/today_provider.dart';
-import '../screens/epg_guide/epg_guide_screen.dart';
 import '../screens/multiview/multiview_screen.dart';
 import '../screens/settings/settings_screen.dart';
 import 'today/event_labels.dart';
@@ -103,7 +102,8 @@ League? _leagueOf(
   return isMostly(slots + waiting) ? league : null;
 }
 
-/// Where to go: the start screen, lists of channels, and other screens.
+/// Where to go: the start screen, the TV guide, lists of channels, and other
+/// screens.
 class CategorySidebar extends ConsumerWidget {
   const CategorySidebar({super.key, this.isNarrow = false, this.onSelected});
 
@@ -162,7 +162,7 @@ class CategorySidebar extends ConsumerWidget {
         count: favorites,
       ),
       list(null, l10n.allChannels, icon: Icons.grid_view),
-      screen(l10n.tvGuide, Icons.schedule, const EpgGuideScreen()),
+      list(guideFilterKey, l10n.tvGuide, icon: Icons.schedule),
       const Divider(height: 17),
     ];
 

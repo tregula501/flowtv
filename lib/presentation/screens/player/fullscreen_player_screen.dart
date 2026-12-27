@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/themes/motion.dart';
+import '../../../core/utils/pointers.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../providers/channel_panel_provider.dart';
 import '../../providers/channel_provider.dart';
@@ -79,7 +80,9 @@ class _FullscreenPlayerScreenState extends ConsumerState<FullscreenPlayerScreen>
       backgroundColor: Colors.black,
       body: MouseRegion(
         cursor: controlsVisible ? MouseCursor.defer : SystemMouseCursors.none,
-        onHover: (_) => showControls(),
+        onHover: (event) {
+          if (isFromMouse(event)) showControls();
+        },
         child: Shortcuts(
           shortcuts: spacePresses,
           // Its node would swallow all loose texts, the title among them.

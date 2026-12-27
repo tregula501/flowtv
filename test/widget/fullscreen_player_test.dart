@@ -272,6 +272,30 @@ void main() {
     }
   });
 
+  testWidgets('a tap anywhere shows the controls, and another one hides them',
+      (tester) async {
+    final controller = await pumpFullscreen(tester);
+    await play(tester, controller);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(controlsShown(tester), isFalse);
+
+    Future<void> tap(Offset place) async {
+      // A finger that comes down in another place than before is first reported
+      // as moving there.
+      await tester.sendEventToBinding(PointerHoverEvent(position: place));
+      await tester.tapAt(place);
+      await tester.pump(kDoubleTapTimeout);
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+
+    await tap(const Offset(300, 250));
+    expect(controlsShown(tester), isTrue);
+    await tap(const Offset(500, 350));
+    expect(controlsShown(tester), isFalse);
+    await finish(tester, controller);
+  });
+
   testWidgets('controls hide during playback and return on mouse movement',
       (tester) async {
     final controller = await pumpFullscreen(tester);
