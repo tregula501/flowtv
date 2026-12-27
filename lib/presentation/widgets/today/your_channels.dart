@@ -12,6 +12,7 @@ import '../../providers/channel_provider.dart';
 import '../../providers/today_provider.dart';
 import '../../providers/watch_controller.dart';
 import '../channel_letter_avatar.dart';
+import '../common/list_place.dart';
 import 'event_card.dart';
 import 'event_labels.dart';
 import 'event_tile.dart';
@@ -24,18 +25,35 @@ class SliverYourChannels extends ConsumerWidget {
   /// One row that scrolls sideways instead of a grid.
   final bool compact;
 
+  /// 196 by 72, or more if the user has made texts larger: a line for the name
+  /// and two for the program.
+  static Size _cardIn(BuildContext context) {
+    final scaler = MediaQuery.textScalerOf(context);
+    return Size(
+      82 + scaler.scale(114),
+      72 +
+          (scaler.scale(14) + 2 * scaler.scale(12) - 38).clamp(0, 100) *
+              cardLineHeight,
+    );
+  }
+
+  /// How the cards of [count] channels are laid out. A few get wider ones, for the
+  /// name of the program.
+  static SliverGridDelegate gridIn(BuildContext context, int count) {
+    final card = _cardIn(context);
+    return MinWidthGridDelegate(
+      minWidth: card.width,
+      maxWidth: 1.5 * card.width,
+      maxColumns: count,
+      height: card.height,
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final channels = ref.watch(yourChannelsProvider);
     if (channels.isEmpty) return const SliverToBoxAdapter();
-
-    // 196 by 72, or more if the user has made texts larger: a line for the name
-    // and two for the program.
-    final scaler = MediaQuery.textScalerOf(context);
-    final width = 82 + scaler.scale(114);
-    final height = 72 +
-        (scaler.scale(14) + 2 * scaler.scale(12) - 38).clamp(0, 100) *
-            cardLineHeight;
+    final size = _cardIn(context);
 
     Widget card(int index) => _ChannelCard(
           key: ValueKey(channels[index].id),
@@ -51,7 +69,7 @@ class SliverYourChannels extends ConsumerWidget {
         if (compact)
           SliverToBoxAdapter(
             child: SizedBox(
-              height: height,
+              height: size.height,
               child: ListView.separated(
                 key: const PageStorageKey('today-channels'),
                 scrollDirection: Axis.horizontal,
@@ -59,21 +77,15 @@ class SliverYourChannels extends ConsumerWidget {
                 itemCount: channels.length,
                 separatorBuilder: (_, _) => const SizedBox(width: 10),
                 itemBuilder: (_, index) =>
-                    SizedBox(width: width, child: card(index)),
+                    SizedBox(width: size.width, child: card(index)),
               ),
             ),
           )
         else
           SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            padding: const EdgeInsets.symmetric(horizontal: ListSection.margin),
             sliver: SliverGrid.builder(
-              // A few channels get wider cards, for the name of the program.
-              gridDelegate: MinWidthGridDelegate(
-                minWidth: width,
-                maxWidth: 1.5 * width,
-                maxColumns: channels.length,
-                height: height,
-              ),
+              gridDelegate: gridIn(context, channels.length),
               itemCount: channels.length,
               itemBuilder: (_, index) => card(index),
             ),

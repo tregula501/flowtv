@@ -14,6 +14,9 @@ import 'event_labels.dart';
 class LeagueFilter extends ConsumerWidget {
   const LeagueFilter({super.key, required this.counts});
 
+  /// Of what can be pressed.
+  static const height = kMinInteractiveDimension;
+
   /// The leagues to offer, with the number of their events.
   final Map<League, int> counts;
 
