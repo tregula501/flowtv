@@ -171,6 +171,12 @@ class ChannelSearchQueryNotifier extends Notifier<String> {
     });
   }
 
+  /// The user has finished typing.
+  void submit(String query) {
+    _debounce?.cancel();
+    state = query;
+  }
+
   void clear() {
     _debounce?.cancel();
     state = '';

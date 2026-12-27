@@ -53,12 +53,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with HomeSearch {
   /// there is nothing to see or to press.
   final _pageFocus = FocusNode(debugLabel: 'Home', skipTraversal: true);
 
+  /// Where to look for the first result of a search.
+  final _contentFocus = FocusNode(debugLabel: 'Content', skipTraversal: true);
+
   /// The width the user has given the player, if any.
   double? _chosenPlayerWidth;
 
   @override
   void dispose() {
     _pageFocus.dispose();
+    _contentFocus.dispose();
     super.dispose();
   }
 
@@ -86,7 +90,45 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with HomeSearch {
     }
   }
 
+  static final _enterKeys = {
+    LogicalKeyboardKey.enter,
+    LogicalKeyboardKey.numpadEnter,
+  };
+
+  /// Enter in the search field, on a PC.
+  void _submitSearch() {
+    ref
+        .read(channelSearchQueryProvider.notifier)
+        .submit(searchController.text);
+    _pageFocus.requestFocus();
+    // While it is held down it would open the result at once. Then
+    // [_onKeyEvent] goes there when it is released.
+    if (!HardwareKeyboard.instance.logicalKeysPressed.any(_enterKeys.contains)) {
+      _goToFirstResult();
+    }
+  }
+
+  void _goToFirstResult() {
+    if (!ref.read(isSearchingProvider)) return;
+    // The results may have to be built first.
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        if (_pageFocus.hasPrimaryFocus &&
+            _contentFocus.traversalDescendants.isNotEmpty) {
+          _contentFocus
+            ..requestFocus()
+            ..nextFocus();
+        }
+      })
+      ..ensureVisualUpdate();
+  }
+
   KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent &&
+        _enterKeys.contains(event.logicalKey) &&
+        _pageFocus.hasPrimaryFocus) {
+      _goToFirstResult();
+    }
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     return _press(event.logicalKey)
         ? KeyEventResult.handled
@@ -276,9 +318,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with HomeSearch {
                       searchFocus: searchFocus,
                       onSearchCleared: clearSearch,
                       onSearchLeft: _pageFocus.requestFocus,
+                      onSearchSubmitted: _submitSearch,
                     ),
                   ),
-                  Expanded(child: FocusTraversalGroup(child: const _Content())),
+                  Expanded(
+                    child: FocusTraversalGroup(
+                      child: Focus(
+                        focusNode: _contentFocus,
+                        includeSemantics: false,
+                        child: const _Content(),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -444,6 +495,7 @@ class _Header extends ConsumerWidget {
     required this.searchFocus,
     required this.onSearchCleared,
     required this.onSearchLeft,
+    required this.onSearchSubmitted,
   });
 
   final TextEditingController searchController;
@@ -452,6 +504,9 @@ class _Header extends ConsumerWidget {
 
   /// Called when the search field should give up the keyboard.
   final VoidCallback onSearchLeft;
+
+  /// Called for Enter where there is a keyboard to go on with.
+  final VoidCallback onSearchSubmitted;
 
   static const double _gap = 16;
 
@@ -508,8 +563,7 @@ class _Header extends ConsumerWidget {
       style: const TextStyle(fontSize: 14),
       textInputAction: TextInputAction.search,
       onChanged: ref.read(channelSearchQueryProvider.notifier).setQuery,
-      // The results are there already.
-      onEditingComplete: onSearchLeft,
+      onEditingComplete: isTouch ? onSearchLeft : onSearchSubmitted,
       onTapOutside: (_) => onSearchLeft(),
       decoration: InputDecoration(
         isDense: true,
