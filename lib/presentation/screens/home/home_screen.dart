@@ -70,6 +70,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with HomeSearch {
     return true;
   }
 
+  @override
+  bool goToToday() {
+    if (ref.read(selectedGroupProvider) == todayFilterKey) return false;
+    ref.read(selectedGroupProvider.notifier).select(todayFilterKey);
+    return true;
+  }
+
   /// To be called when there is no picture on this page any more. Otherwise the
   /// next one, maybe much later, would start in fullscreen.
   void _leaveFullscreen() {

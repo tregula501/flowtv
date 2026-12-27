@@ -72,6 +72,14 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen>
     return true;
   }
 
+  @override
+  bool goToToday() {
+    // Not the selected group: that is the category of the Channels tab.
+    if (_tab == _Tab.today) return false;
+    setState(() => _tab = _Tab.today);
+    return true;
+  }
+
   void _showAllChannels() {
     ref.read(selectedGroupProvider.notifier).select(null);
     setState(() => _tab = _Tab.channels);

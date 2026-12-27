@@ -670,7 +670,8 @@ void main() {
           find.textContaining('Could not update the TV guide'), findsOneWidget);
     });
 
-    testGuide('back leaves the app from it', (tester) async {
+    testGuide('back goes to Today, and leaves the app from there',
+        (tester) async {
       var exits = 0;
       final container = await _pump(
         tester,
@@ -685,10 +686,11 @@ void main() {
       await _goBack(tester);
       expect(container.read(currentChannelProvider), isNull);
       expect(find.byType(GuideView), findsOneWidget);
+      await _goBack(tester);
+      expect(find.byType(TodayView), findsOneWidget);
       expect(exits, 0);
       await _goBack(tester);
       expect(exits, 1);
-      expect(container.read(selectedGroupProvider), guideFilterKey);
       await tester.pump(const Duration(seconds: 5));
     });
   });
@@ -1571,6 +1573,31 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
     });
 
+    testWidgets('leads from any list to where Today was left',
+        (tester) async {
+      var exits = 0;
+      final container =
+          await pumpTablet(tester, () => exits++, size: const Size(1000, 600));
+      ScrollPosition today() => tester
+          .state<ScrollableState>(find
+              .descendant(
+                of: find.byType(CustomScrollView),
+                matching: find.byType(Scrollable),
+              )
+              .first)
+          .position;
+      today().jumpTo(60);
+      await tester.pump();
+      for (final group in [favoritesFilterKey, null, 'NFL']) {
+        container.read(selectedGroupProvider.notifier).select(group);
+        await tester.pump();
+        expect(find.byType(TodayView), findsNothing);
+        await _goBack(tester);
+        expect(today().pixels, 60, reason: '$group');
+      }
+      expect(exits, 0);
+    });
+
     testWidgets('closes a search that was typed just now', (tester) async {
       var exits = 0;
       await pumpTablet(tester, () => exits++);
@@ -1926,10 +1953,35 @@ void main() {
       expect(position().pixels, 1000);
       expect(container.read(guideTimeProvider), DateTime(2026, 12, 27, 20));
       expect(find.textContaining('tomorrow'), findsWidgets);
+      await _goBack(tester);
+      expect(inAppBar('Today'), findsOneWidget);
       expect(exits, 0);
       await _goBack(tester);
       expect(exits, 1);
       await tester.pump(const Duration(seconds: 5));
+    });
+
+    testWidgets('back leads from every tab to Today', (tester) async {
+      useTestDatabase();
+      var exits = 0;
+      final container =
+          await pumpPhone(tester, home: TouchHome(onExit: () => exits++));
+      // The category of the Channels tab, also while another one is open.
+      container.read(selectedGroupProvider.notifier).select('NFL');
+      for (final label in ['Channels', 'Favorites', 'Settings']) {
+        await tester.tap(tab(label));
+        await tester.pump();
+        expect(inAppBar('Today'), findsNothing);
+        await _goBack(tester);
+        expect(inAppBar('Today'), findsOneWidget, reason: label);
+        expect(find.byType(TodayView), findsOneWidget);
+      }
+      expect(container.read(selectedGroupProvider), 'NFL');
+      expect(exits, 0);
+      await _goBack(tester);
+      expect(exits, 1);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 1));
     });
 
     testWidgets('has a way out of Today without games', (tester) async {
