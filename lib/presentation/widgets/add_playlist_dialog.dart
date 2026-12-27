@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/playlist_provider.dart';
 import '../../core/extensions/string_extensions.dart';
 import '../../core/themes/motion.dart';
+import '../../core/utils/logger.dart';
 import '../../l10n/app_localizations.dart';
 
 class AddPlaylistDialog extends ConsumerStatefulWidget {
@@ -350,7 +351,9 @@ class _AddPlaylistDialogState extends ConsumerState<AddPlaylistDialog>
       }
     } catch (e) {
       setState(() {
-        _error = e.toString().replaceFirst('Exception: ', '');
+        // The address may contain the login.
+        _error = AppLogger.redactUrl(e.toString())
+            .replaceFirst('Exception: ', '');
       });
     } finally {
       if (mounted) {

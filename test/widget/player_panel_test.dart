@@ -434,6 +434,22 @@ void main() {
       }
     }
 
+    testWidgets('an error never shows the address, which has the login in it',
+        (tester) async {
+      final semantics = tester.ensureSemantics();
+      final app = await pumpPanel(tester);
+      app.player.show(const PlayerState(
+          error: 'Failed to open http://tv.example/somebody/secret/1.ts'));
+      await app.wait(300);
+      expect(find.text('This channel is not sending anything right now.'),
+          findsOneWidget);
+      for (final part in ['tv.example', 'somebody', 'secret']) {
+        expect(find.textContaining(part), findsNothing);
+        expect(find.bySemanticsLabel(RegExp(part)), findsNothing);
+      }
+      semantics.dispose();
+    });
+
     testWidgets('survives a window that is tiny for a moment', (tester) async {
       final app = await pumpPanel(tester);
       final video = tester.element(find.byType(Video));

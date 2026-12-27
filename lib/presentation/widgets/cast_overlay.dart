@@ -120,7 +120,7 @@ class CastOverlay extends StatelessWidget {
   String _failureLabel(AppLocalizations l10n, CastFailure failure) {
     switch (failure) {
       case CastFailure.channelUnavailable:
-        return l10n.castChannelUnavailable;
+        return l10n.channelUnavailable;
       case CastFailure.notPlaying:
         return l10n.castNotPlaying;
       case CastFailure.noConnection:
