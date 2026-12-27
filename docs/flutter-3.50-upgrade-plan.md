@@ -63,7 +63,7 @@ Install 3.50.4 next to 3.41.2 instead of replacing it, so going back stays easy.
 
 ## Step 3: Newest packages
 
-- **3a:** package_info_plus 10, wakelock_plus 1.8, flutter_secure_storage 11, drift 2.36, flutter_riverpod 3.5, cached_network_image 4, shimmer 4. Remove `flutter_svg` and `collection` (unused). Check that `sqlite3` resolves to 3.3.1 or newer.
+- **3a:** wakelock_plus 1.8, flutter_secure_storage 11, drift 2.36, flutter_riverpod 3.5, cached_network_image 4, shimmer 4. Remove `flutter_svg` (unused). Check that `sqlite3` resolves to 3.3.1 or newer.
 - **3b, on its own:** flutter_chrome_cast 2.0. Needs `compileSdk = 37`. Delete `build/flutter_chrome_cast` first: after a version change its old output causes "Unresolved reference" errors in Kotlin. An earlier version of this plan blamed those on the Kotlin plugin and asked for `android.builtInKotlin=true`. That was wrong. The coroutine workaround in `windows/CMakeLists.txt` can then go.
 - **3c, on its own:** the ffmpeg used for casting, from 7.1.1 to [7.1.5](https://github.com/yearsyan/ffmpeg-android-build/releases/tag/v7.1.5-r2). It fixes known security holes.
 
@@ -94,7 +94,7 @@ The README and the store listing named these until version 0.5.0, which removed 
 
 - **DVR recording:** code exists but no screen leads to it, and its ffmpeg settings would produce broken files
 - **Timeshift, PIN locks and profiles:** not implemented
-- **Xtream movies and series, and the guide for Xtream playlists:** not implemented (live channels only)
+- **Xtream movies and series:** not implemented (live channels only). The app does not find the guide of an Xtream playlist itself. It works if its address is entered under Edit
 - **TV remotes, macOS, Linux, iOS:** not supported by this project
 
 About 1,900 lines of app code are never used, mostly recording and the pop-out player.

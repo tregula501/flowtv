@@ -21,7 +21,7 @@
 
 ### Why "deletion" is Yes
 Users can delete all stored data via:
-1. **In-app:** Remove individual playlists, profiles, or favorites from Settings.
+1. **In-app:** Delete a playlist in Settings, with its login, channels, favorites and watch history. Remove a favorite with the star on the channel.
 2. **System settings:** Android Settings > Apps > FlowTV > Clear Data.
 3. **Uninstall:** Removes all app data from the device.
 
@@ -173,23 +173,29 @@ the developer.
 | SDK / Library | Transmits data externally? | Purpose |
 |---------------|---------------------------|---------|
 | media_kit (libmpv/FFmpeg) | No | Local video playback |
-| flutter_chrome_cast | Local network only (mDNS/Cast) | Chromecast discovery and casting |
-| dio | To user-configured servers only | HTTP client for fetching playlists and EPG |
+| flutter_chrome_cast (with Google's Cast SDK) | Local network, and Google: the SDK may report its own use to Google | Chromecast discovery and casting |
+| dio | To the servers the user has entered and those their playlists name | HTTP client for fetching playlists and EPG |
+| cached_network_image | To the logo addresses in the user's playlists | Loading and caching channel logos |
 | flutter_secure_storage | No (Android Keystore only) | Encrypting Xtream credentials locally |
 | drift (SQLite) | No (local database) | Local data storage |
 | xml | No | Parsing XMLTV EPG data locally |
 | flutter_riverpod | No | State management |
 | wakelock_plus | No | Keeping screen on during playback |
 
-No analytics, advertising, crash-reporting, or telemetry SDKs are included.
+No analytics, advertising, crash-reporting, or telemetry SDKs are included, apart
+from what Google's Cast SDK does by itself. Check its current data disclosure
+before submitting the form.
 
 ### If Google requests clarification
 Suggested response template:
 
 > FlowTV is a media player utility. It does not provide, host, or link to any
 > streaming content. Users must supply their own IPTV server credentials or
-> M3U playlist URLs. The app connects only to servers the user has manually
-> configured -- no data is sent to the developer or any third party. All
-> credentials are encrypted locally using Android Keystore. The app contains
-> no analytics, advertising, or tracking SDKs. The complete source code is
+> M3U playlist URLs. The app connects only to the servers that the user has
+> entered and to those that the user's playlists name (streams, TV guide, channel
+> logos). Nothing is sent to the developer. Xtream logins are encrypted locally
+> with a key in the Android Keystore. Playlist, guide and channel addresses,
+> which can contain the login, are stored in the app's private database without
+> extra encryption. The app contains no analytics, advertising, or tracking of
+> its own; for casting it includes Google's Cast SDK. The complete source code is
 > publicly auditable at https://github.com/tregula501/flowtv.

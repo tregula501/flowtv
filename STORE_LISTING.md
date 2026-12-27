@@ -22,7 +22,7 @@ FlowTV - IPTV Player
 Play your IPTV playlists with EPG guide, multi-view, Chromecast & favorites.
 ```
 
-(77 characters)
+(76 characters)
 
 ---
 
@@ -38,14 +38,14 @@ IMPORTANT: FlowTV does not provide, host, or include any TV channels or streamin
 PLAYLIST SUPPORT
 Add your playlists and start watching in seconds:
  - M3U / M3U8 playlists by their address
- - Xtream Codes accounts (live channels) with secure login
+ - Xtream Codes accounts (live channels). For the TV guide, enter its address under Edit
  - Manage multiple playlists and switch between providers
  - Refreshed automatically, with a clear message when a playlist cannot be loaded
 
 TODAY
 The app opens with the games that are on now, later today and tomorrow:
- - Found in the channel names of your playlist and in the TV guide
- - All channels that show a game in one place
+ - Found in the channel names of your playlist
+ - "Try another feed" when a channel freezes
 
 TV GUIDE (EPG)
 What is on now and in the evenings to come:
@@ -55,10 +55,10 @@ What is on now and in the evenings to come:
  - A table on tablets, a list on phones
 
 MULTI-VIEW
-Watch up to 4 streams simultaneously on a single screen -- perfect for keeping an eye on multiple channels at once.
+On tablets, watch up to 4 channels at the same time and choose which one you hear. Each channel uses a connection of your plan. (Not available on phones.)
 
 CHROMECAST & CASTING
-Cast live channels to your Chromecast or a TV with Google Cast. The sound is converted for the TV where that is needed.
+Cast live channels to your Chromecast or a TV with Google Cast. For channels that are sent as MPEG-TS, the app converts the sound for the TV, which needs a 64-bit device. Other channels, including those of Xtream accounts, go to the TV as they are.
 
 FAVORITES & ORGANIZATION
  - Star your most-watched channels for instant access
@@ -69,13 +69,13 @@ FAVORITES & ORGANIZATION
 PRIVACY-FIRST DESIGN
  - No ads, no analytics, no tracking -- ever
  - No account creation required
- - Xtream credentials encrypted with Android Keystore
+ - Xtream logins kept in secure storage (Android Keystore); channel addresses, which can contain the login, only in the app's private storage
  - All data stays on your device
  - Open-source (GPL v3) -- verify the code yourself
 
 PLAYBACK FEATURES
  - Configurable buffer size and automatic reconnecting
- - Waits for a free connection if your plan allows only a few at once
+ - With many M3U providers, waits up to 10 seconds for a free connection if your plan allows only a few at once
  - The screen stays on during playback
 
 CLEAN, MODERN INTERFACE
@@ -91,7 +91,7 @@ Source code: https://github.com/tregula501/flowtv
 Privacy policy: https://github.com/tregula501/flowtv/blob/main/PRIVACY_POLICY.md
 ```
 
-(Approximately 1,950 characters -- well within the 4,000-character limit)
+(About 2,900 characters, within the 4,000-character limit)
 
 ---
 
@@ -134,7 +134,7 @@ When completing the IARC content rating questionnaire in the Google Play Console
 
 ### Overview Declaration
 - **Does your app collect or share any of the required user data types?** -- **No**
-- **Is all of the user data collected by your app encrypted in transit?** -- **Yes** (all network requests use HTTPS; local credentials encrypted via Android Keystore)
+- **Is all of the user data collected by your app encrypted in transit?** -- **Yes** (the app collects no data and sends none to the developer. Connections to the user's own IPTV servers use HTTPS only if those servers offer it)
 - **Do you provide a way for users to request that their data is deleted?** -- **Yes** (delete playlists in Settings, clear app data, or uninstall)
 
 ### Data Types -- All "No"
@@ -157,7 +157,7 @@ When completing the IARC content rating questionnaire in the Google Play Console
 | Device or other identifiers | No | No | -- |
 
 ### Third-Party Libraries
-FlowTV uses no analytics SDKs, advertising SDKs, or crash-reporting libraries. No data is transmitted to the developer or any third party.
+FlowTV uses no analytics SDKs, advertising SDKs, or crash-reporting libraries. No data is transmitted to the developer. For casting, the app includes Google's Cast SDK, which may report its own use to Google. Check its current data disclosure before submitting the form.
 
 ### Privacy Policy URL
 ```

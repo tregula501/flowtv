@@ -14,17 +14,18 @@ FlowTV does not come with any channels. You need a playlist from a service that 
 ## Features
 
 ### Finding something to watch
-- **Today** - The app opens with the games that are on now, later today and tomorrow. It finds them in the channel names of your playlist and in the TV guide. Each game lists all channels that show it, so you can try another one when a channel freezes.
-- **TV guide** - What is on now and in the evenings to come, for the stations of your playlist that have a guide. A table on PCs and tablets, also next to the player, and a list on phones.
+- **Today** - The app opens with the games that are on now, later today and tomorrow. It finds them in the channel names of your playlist, and the TV guide adds regular channels that show the same game. When a channel freezes, **Try another feed** goes to the next one. If the names mention no games, you see your favorites and recently watched channels.
+- **TV guide** - What is on now and in the evenings to come, for the stations of your playlist that have a guide. A table on PCs and tablets, also next to the player if there is enough room, and otherwise a list, as on phones.
 - **Search** - Teams, channels, categories and what is on now.
 - **Favorites and recently watched channels** - They stay when the playlist is refreshed.
 
 ### Watching
-- **Reconnects by itself** when a stream drops, and waits for a free connection if your plan allows only a few at once.
-- **Multi-View** - Up to 4 channels at the same time. You choose which one you hear. Each channel uses a connection of your plan.
+- **Reconnects by itself** when a stream drops (not in Multi-View). With many M3U providers it also waits up to 10 seconds for a free connection if your plan allows only a few at once.
+- **Multi-View** on PCs and tablets - Up to 4 channels at the same time. You choose which one you hear. Each channel uses a connection of your plan.
 - **Fullscreen with a channel list**, and picture-in-picture on Windows.
 - **Buffer size** from 3 to 60 seconds (30 on Android), for connections that are not always steady.
-- **Casting from Android** to Chromecast and TVs with Google Cast. The sound is converted for the TV where that is needed.
+- **Audio tracks, subtitles and quality** can be chosen on PCs and tablets, if the channel offers them.
+- **Casting from Android** to Chromecast and TVs with Google Cast, also with the screen off. For channels sent as MPEG-TS the sound is converted for the TV. HLS channels (`.m3u8`), such as those of Xtream accounts, go to the TV as they are.
 
 ### Playlists
 - **M3U addresses and Xtream Codes accounts** (live channels).
@@ -32,9 +33,11 @@ FlowTV does not come with any channels. You need a playlist from a service that 
 - **Always up to date** - The playlist and the guide are refreshed by themselves. If a playlist cannot be loaded, FlowTV says so, and why.
 
 ### Privacy
-- No account, no ads, no analytics.
-- Xtream logins are kept in the secure storage of the system. The address of an M3U playlist, which may contain a login, is stored in the app's own database.
-- Addresses and logins are hidden in logs and error messages.
+- No account and no ads. FlowTV sends nothing to its developer. The Android app contains Google's Cast library, which may report its own use to Google.
+- The login of an Xtream account is kept in the secure storage of the system. It is also part of the addresses of its channels. Those are stored in the app's own database, like the address of an M3U playlist, which may contain a login too. The database is not encrypted.
+- Logins are removed from logs and error messages.
+
+More in the [privacy policy](PRIVACY_POLICY.md).
 
 ## Installation
 
@@ -49,15 +52,15 @@ To update, extract the new version over the old one, or open the new APK. Playli
 
 If Windows reports a missing file such as `MSVCP140.dll`, install the [Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 
-Casting needs a 64-bit ARM device, which nearly all current Android phones and tablets are.
+Casting needs a device with Google Play services, and a 64-bit ARM processor for most channels. Nearly all current Android phones and tablets have both. Fire tablets come without Google Play services.
 
 ## Usage
 
 ### Adding a playlist
 
-1. Open **Settings** and choose **Add Playlist**.
-2. Choose **M3U URL** and enter the address of your playlist, or choose **Xtream Codes** and enter the server, the user name and the password.
-3. If your provider has a separate address for the TV guide, enter it as well. Many playlists already contain it.
+1. On the first start, choose **Add Playlist** on the start page. Later you find it in **Settings** under **Playlists**.
+2. Choose **M3U URL** and enter a name and the address of your playlist, or choose **Xtream Codes** and enter a name, the server, the user name and the password.
+3. If your provider has a separate address for the TV guide, enter it under **EPG URL**. Many M3U playlists already contain it. For an Xtream account, add it afterwards with **Edit** in the menu next to the playlist.
 
 The first playlist is active at once. If you add another, click it to switch to it.
 
@@ -66,10 +69,10 @@ The first playlist is active at once. If you add another, click it to switch to 
 In **Settings**, under **Playlists**:
 
 - **Click a playlist** to make it the active one.
-- The menu next to it has **Edit**, **Refresh** and **Delete**. A new address loads its channels when you save it.
-- **Refresh playlists on launch** can be turned off.
+- The menu next to it has **Set Active**, **Edit**, **Refresh** and **Delete**. A new address loads its channels when you save it. **Delete** removes the playlist and its favorites at once, without asking.
+- **Refresh playlists on launch** can be turned off. Then the list of games is no longer updated by itself while the app is open either.
 
-If "update failed" appears on the start page or next to a playlist, the reason is shown with the playlist in the settings. Often the address has changed or the login in it has expired.
+If "update failed" appears on the start page or next to a playlist, the reason is shown with the playlist in the settings. Often the address has changed or the login in it has expired. The user name and password of an Xtream account cannot be edited: if they have changed, add the account again and delete the old one.
 
 ### Keyboard shortcuts on a PC
 
@@ -82,9 +85,9 @@ If "update failed" appears on the start page or next to a playlist, the reason i
 | `M` | Mute |
 | `A` | Change the aspect ratio |
 | `P` | Picture-in-picture |
-| `Ctrl+F` | Search, then `Enter` for the first result |
-| Arrow keys, `Enter` | Move through the TV guide, watch or read about a program |
-| `Esc` | Clear the search, close the channel list, leave fullscreen |
+| `Ctrl+F` | Search (not in fullscreen). `Enter` goes to the first result, `Enter` again opens it |
+| `Tab`, then arrow keys and `Enter` | Go to the TV guide and move through it, watch or read about a program |
+| `Esc` | Clear the search while the cursor is in it, close the channel list, leave fullscreen, close Multi-View or the settings |
 | `1` to `4` | Choose which channel you hear (in Multi-View) |
 
 ## Building from source
@@ -132,9 +135,9 @@ lib/
 
 These are ideas, not promises:
 
-- Recording, and pausing live TV
-- Movies and series, and the TV guide, of Xtream accounts
-- Choosing subtitles and audio tracks
+- Recording, and pausing live TV for longer than the buffer lasts
+- Movies and series of Xtream accounts, and their TV guide without entering its address by hand
+- Multi-View, and choosing subtitles and audio tracks, on phones
 - Profiles with a PIN
 - Android TV and remote controls, macOS, Linux and iOS
 

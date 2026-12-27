@@ -1,5 +1,5 @@
 name: flowtv
-description: An IPTV player for Windows and Android with a TV guide, multi-view and casting.
+description: An IPTV player for Windows and Android with a TV guide, multi-view, and casting from Android.
 publish_to: 'none'
 version: 0.5.0+15
 

@@ -95,7 +95,7 @@
   "epgRefresh24Hours": "24 hours",
 
   "about": "About",
-  "aboutDescription": "An IPTV player with a TV guide, multi-view and casting.",
+  "aboutDescription": "An IPTV player with a TV guide, multi-view on PCs and tablets, and casting from Android.",
   "gplLicense": "GPL v3 License",
 
   "selectChannel": "Select a channel to start watching",
