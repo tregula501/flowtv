@@ -21,17 +21,29 @@ class GuideStation {
   /// Without what tells its channels apart: "Tennis Channel (A)" and "Tennis
   /// Channel (S)" are the same station.
   String get name {
-    final label = channelLabel(channel.name);
-    final short = label.replaceFirst(_variant, '');
+    // The first one of the playlist. [channel] changes with every visit, and
+    // the station must not be called something else each time.
+    final first = channels.reduce((a, b) {
+      final order = a.sortOrder.compareTo(b.sortOrder);
+      return (order != 0 ? order : a.id.compareTo(b.id)) <= 0 ? a : b;
+    });
+    final label = channelLabel(first.name);
+    final short = label.replaceFirst(_variant, '').trim();
     return short.isEmpty ? label : short;
   }
 
+  static const _quality =
+      r'(?:SD|F?HD|UHD|[48]K|HEVC|H\.?26[45]|\d{3,4}p|\d\d ?FPS)';
+
+  /// One letter in brackets is the source of a channel. But "HBO (E)" and
+  /// "HBO (W)", for the East and the West, are two stations.
   static final _variant = RegExp(
-    r'(?:\s+(?:\((?:[A-Z]|SD|F?HD|UHD|4K)\)|SD|F?HD|UHD|4K|\d\d ?FPS|\*))+$|\*$',
+    '(?:\\s+(?:\\((?:[A-DF-VX-Z]|$_quality(?:/$_quality)*)\\)|$_quality|\\*))+\$'
+    r'|\*$',
     caseSensitive: false,
   );
 
-  bool get isFavorite => channel.isFavorite;
+  bool get isFavorite => channels.any((channel) => channel.isFavorite);
 
   @override
   bool operator ==(Object other) =>
@@ -57,10 +69,38 @@ class GuideEntry {
   DateTime get start => program.startTime;
   DateTime get end => program.endTime;
 
-  String get title => event?.title ?? program.title.trim();
+  String get title => event?.title ?? _plainTitle;
 
   /// What the guide calls it, if [title] is something else.
-  String? get programTitle => event == null ? null : program.title.trim();
+  String? get programTitle {
+    final plain = _plainTitle;
+    return event == null || plain.toLowerCase() == title.toLowerCase()
+        ? null
+        : plain;
+  }
+
+  String get _plainTitle {
+    final written = program.title.replaceAll(_spaces, ' ').trim();
+    final plain = written
+        .replaceAll(_topic, '')
+        .replaceFirst(_tagInFront, '')
+        .replaceFirst(_tagBehind, '')
+        .trim();
+    return plain.isEmpty ? written : plain;
+  }
+
+  static final _spaces = RegExp(r'\s+');
+
+  /// Some guides mark what is live or new: "[LIVE]: NBA Basketball [NEW]". That
+  /// is not a part of the title, and says nothing about right now.
+  static final _tagInFront =
+      RegExp(r'^(?:(?:\[(?:LIVE|NEW)\]:?|(?:LIVE|NEW):)\s*)+', caseSensitive: false);
+  static final _tagBehind = RegExp(
+      r'(?:\s*(?:\[(?:LIVE|NEW)\]|\((?:LIVE|NEW)\)|ᴸᶦᵛᵉ|ᴺᵉʷ))+$',
+      caseSensitive: false);
+
+  /// "⚽ [EPL] Premier League"
+  static final _topic = RegExp(r'\p{So}\uFE0F?\s*\[[^\]]*\]\s*', unicode: true);
 
   bool isOnAt(DateTime time) => !time.isBefore(start) && time.isBefore(end);
 

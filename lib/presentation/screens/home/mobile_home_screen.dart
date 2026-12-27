@@ -26,9 +26,9 @@ import '../../widgets/today/event_labels.dart';
 import '../../widgets/today/event_tile.dart';
 import '../../widgets/today/search_results.dart';
 import '../../widgets/today/your_channels.dart' show ChannelLogo, programDetail;
-import '../epg_guide/epg_guide_screen.dart';
 import '../player/mobile_player_screen.dart';
 import '../settings/settings_screen.dart';
+import 'guide_view.dart';
 import 'home_shared.dart';
 import 'today_view.dart';
 
@@ -119,15 +119,14 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen>
   ) {
     final colors = FlowColors.of(context);
     final noPlaylists = playlistsAsync.value?.isEmpty ?? true;
-    final hasOwnAppBar = playlistsAsync.hasValue &&
-        (_tab == _Tab.settings || _tab == _Tab.guide && !noPlaylists);
+    final hasOwnAppBar = playlistsAsync.hasValue && _tab == _Tab.settings;
 
     BottomNavigationBarItem item(IconData icon, String label) =>
         BottomNavigationBarItem(icon: Icon(icon), label: label);
 
     return Scaffold(
       key: const ValueKey('mobile-home'),
-      appBar: hasOwnAppBar ? null : _buildAppBar(l10n),
+      appBar: hasOwnAppBar ? null : _buildAppBar(l10n, noPlaylists),
       body: SafeArea(
         // The app bar and the BottomNavigationBar take care of top and bottom;
         // the body only needs protection from horizontal cutouts on foldables
@@ -167,17 +166,13 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen>
     );
   }
 
-  AppBar _buildAppBar(AppLocalizations l10n) {
+  AppBar _buildAppBar(AppLocalizations l10n, bool noPlaylists) {
     final title = switch (_tab) {
       _Tab.today => l10n.today,
       _Tab.channels => l10n.channels,
       _Tab.favorites => l10n.favorites,
-      _Tab.guide => l10n.guide,
+      _Tab.guide => l10n.tvGuide,
       _Tab.settings => l10n.settings,
-    };
-    final canSearch = switch (_tab) {
-      _Tab.today || _Tab.channels || _Tab.favorites => true,
-      _Tab.guide || _Tab.settings => false,
     };
     return AppBar(
       backgroundColor: FlowColors.of(context).bar,
@@ -214,13 +209,17 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen>
       actions: [
         if (_isSearching)
           const SizedBox(width: 12)
-        else if (canSearch)
-          IconButton(
-            icon: const Icon(Icons.search),
-            tooltip: l10n.search,
-            style: iconButtonStyle(context, size: 48),
-            onPressed: _openSearch,
-          ),
+        else ...[
+          if (_tab == _Tab.guide && !noPlaylists)
+            const GuideRefreshButton(compact: true),
+          if (_tab != _Tab.settings)
+            IconButton(
+              icon: const Icon(Icons.search),
+              tooltip: l10n.search,
+              style: iconButtonStyle(context, size: 48),
+              onPressed: _openSearch,
+            ),
+        ],
       ],
     );
   }
@@ -286,7 +285,7 @@ class _MobileHomeScreenState extends ConsumerState<MobileHomeScreen>
           ),
         _Tab.channels => const _MobileChannelList(showFavoritesOnly: false),
         _Tab.favorites => const _MobileChannelList(showFavoritesOnly: true),
-        _Tab.guide => const EpgGuideScreen(),
+        _Tab.guide => const GuideView(compact: true),
         _Tab.settings => const SettingsScreen(),
       };
     }

@@ -11,13 +11,6 @@ class AppConstants {
 
   // UI constants
   static const double channelTileHeight = 80.0;
-  static const double epgRowHeight = 60.0;
-
-  // EPG grid dimensions
-  static const double epgTimeSlotWidth = 200.0;
-  static const double epgChannelColumnWidth = 200.0;
-  static const double epgGridRowHeight = 70.0;
-  static const int epgHoursToShow = 24;
 
   // Player constants
   static const double defaultVolume = 1.0;

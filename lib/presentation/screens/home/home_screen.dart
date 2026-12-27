@@ -11,7 +11,9 @@ import '../../../l10n/app_localizations.dart';
 import '../../providers/cast_provider.dart';
 import '../../providers/channel_panel_provider.dart';
 import '../../providers/channel_provider.dart';
+import '../../providers/epg_provider.dart';
 import '../../providers/event_list_updater.dart';
+import '../../providers/guide_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/playlist_provider.dart';
 import '../../providers/today_provider.dart';
@@ -25,6 +27,7 @@ import '../../widgets/common/entrance.dart';
 import '../../widgets/today/search_results.dart';
 import '../player/fullscreen_player_screen.dart';
 import '../player/player_screen.dart';
+import 'guide_view.dart';
 import 'home_shared.dart';
 import 'today_view.dart';
 
@@ -429,9 +432,11 @@ class _Content extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (ref.watch(isSearchingProvider)) return const SearchResults();
-    final isToday = ref.watch(
-        selectedGroupProvider.select((group) => group == todayFilterKey));
-    return isToday ? const TodayView() : const ChannelGrid();
+    return switch (ref.watch(selectedGroupProvider)) {
+      todayFilterKey => const TodayView(),
+      guideFilterKey => const GuideView(),
+      _ => const ChannelGrid(),
+    };
   }
 }
 
@@ -535,7 +540,7 @@ class _Header extends ConsumerWidget {
   }
 }
 
-/// What is shown below, with the date or the number of channels.
+/// What is shown below, with the date or the number of channels or stations.
 class _Title extends ConsumerWidget {
   const _Title({required this.isShort});
 
@@ -549,14 +554,25 @@ class _Title extends ConsumerWidget {
       return _texts(context, l10n.search, null);
     }
 
+    Widget withButton(Widget texts, Widget button) => Row(
+          children: [
+            Flexible(child: texts),
+            const SizedBox(width: 4),
+            button,
+          ],
+        );
+
     final group = ref.watch(selectedGroupProvider);
     if (group == todayFilterKey) {
-      return Row(
-        children: [
-          Flexible(child: _texts(context, l10n.today, _DateLine(isShort: isShort))),
-          const SizedBox(width: 4),
-          const _RefreshButton(),
-        ],
+      return withButton(
+        _texts(context, l10n.today, _DateLine(isShort: isShort)),
+        const _RefreshButton(),
+      );
+    }
+    if (group == guideFilterKey) {
+      return withButton(
+        _texts(context, l10n.tvGuide, _GuideLine(isShort: isShort)),
+        const GuideRefreshButton(),
       );
     }
 
@@ -614,6 +630,32 @@ class _DateLine extends ConsumerWidget {
       todayLabel(context, now),
       if (updatedAt != null && !isShort)
         l10n.listUpdated(updatedAt.relativeTime),
+    ].join(', '));
+  }
+}
+
+/// "56 stations, updated 5h ago"
+class _GuideLine extends ConsumerWidget {
+  const _GuideLine({required this.isShort});
+
+  final bool isShort;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context)!;
+    final stations = ref.watch(guideStationsProvider
+        .select((stored) => stored.value?.length ?? 0));
+    final updatedAt = ref.watch(epgLastUpdateProvider);
+    // How long ago that was changes with the time.
+    ref.watch(nowProvider);
+    // Without stations the line stays empty, so that the title does not move
+    // when they are there.
+    return _DetailLine([
+      if (stations > 0) ...[
+        l10n.stationCount(stations),
+        if (updatedAt != null && !isShort)
+          l10n.listUpdated(updatedAt.relativeTime),
+      ],
     ].join(', '));
   }
 }

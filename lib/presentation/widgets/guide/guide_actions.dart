@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../domain/entities/guide.dart';
+import '../../../l10n/app_localizations.dart';
 import '../../providers/channel_provider.dart';
+import '../../providers/epg_provider.dart';
+import '../../providers/playlist_provider.dart';
 import '../../providers/today_provider.dart';
 import '../../providers/watch_controller.dart';
 import '../today/event_card.dart' show pageClicksProvider;
@@ -27,5 +30,32 @@ void openEntry(
     openStation(ref, station);
   } else {
     showGuideDetails(context, station, entry);
+  }
+}
+
+/// Read the channels and the guide from the database again, after that has
+/// failed.
+void readGuideAgain(WidgetRef ref) {
+  ref.invalidate(channelsProvider);
+  ref.read(guideChangesProvider.notifier).reload();
+}
+
+/// Download the guide again, and say so if that is not possible.
+Future<void> refreshGuide(BuildContext context, WidgetRef ref) async {
+  // The user may be somewhere else by the time it fails.
+  final messenger = ScaffoldMessenger.of(context);
+  final l10n = AppLocalizations.of(context)!;
+  void say(String text) =>
+      messenger.showSnackBar(SnackBar(content: Text(text)));
+
+  if ((ref.read(activePlaylistProvider)?.epgUrl ?? '').isEmpty) {
+    say(l10n.noGuideAddress);
+    return;
+  }
+  try {
+    await ref.read(epgManagerProvider).fetchEpg();
+  } catch (_) {
+    // It is in the log already.
+    say(l10n.refreshGuideFailed);
   }
 }
