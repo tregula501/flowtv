@@ -227,7 +227,7 @@ class PlayerStatus extends ConsumerWidget {
           bufferSize: s.bufferSize,
           retryAttempt: s.retryAttempt,
           maxRetries: s.maxRetries,
-          error: s.error,
+          hasFailed: s.error != null,
         )));
 
     // Each state is a single keyed child, so that AnimatedSwitcher can cross-fade
@@ -260,7 +260,7 @@ class PlayerStatus extends ConsumerWidget {
       status = const SizedBox.shrink(key: ValueKey('none'));
     }
 
-    final error = s.isReconnecting ? null : s.error;
+    final hasFailed = s.hasFailed && !s.isReconnecting;
     final duration = context.reduceMotion ? Duration.zero : MotionTokens.base;
     return Stack(
       fit: StackFit.expand,
@@ -272,9 +272,9 @@ class PlayerStatus extends ConsumerWidget {
         ),
         AnimatedSwitcher(
           duration: duration,
-          child: error == null
-              ? const SizedBox.shrink(key: ValueKey('noerror'))
-              : _ErrorCard(key: const ValueKey('error'), error: error),
+          child: hasFailed
+              ? const _ErrorCard(key: ValueKey('error'))
+              : const SizedBox.shrink(key: ValueKey('noerror')),
         ),
       ],
     );
@@ -361,10 +361,10 @@ class _StatusCard extends StatelessWidget {
   }
 }
 
+/// Never shows the error itself: it may contain the address of the stream, and
+/// with it the login. The log has it, without them.
 class _ErrorCard extends ConsumerWidget {
-  const _ErrorCard({super.key, required this.error});
-
-  final String error;
+  const _ErrorCard({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -407,7 +407,7 @@ class _ErrorCard extends ConsumerWidget {
               child: SingleChildScrollView(
                 primary: false,
                 child: Text(
-                  error,
+                  l10n.channelUnavailable,
                   style: const TextStyle(color: Colors.white70, fontSize: 13),
                   textAlign: TextAlign.center,
                 ),

@@ -246,7 +246,7 @@
   "castLoading": "Loading...",
   "castPaused": "Paused",
   "castStopped": "Stopped",
-  "castChannelUnavailable": "This channel is not sending anything right now.",
+  "channelUnavailable": "This channel is not sending anything right now.",
   "castNotPlaying": "The TV is not playing this channel.",
   "castNoConnection": "All connections of your provider are in use. Stop watching on another device, then try again.",
   "castStoppedOnTv": "Playback was stopped on the TV.",

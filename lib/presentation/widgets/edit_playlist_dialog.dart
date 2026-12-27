@@ -6,6 +6,7 @@ import '../providers/playlist_provider.dart';
 import '../../data/datasources/local/drift/app_database.dart' show Playlist;
 import '../../core/extensions/string_extensions.dart';
 import '../../core/themes/motion.dart';
+import '../../core/utils/logger.dart';
 import '../../l10n/app_localizations.dart';
 
 class EditPlaylistDialog extends ConsumerStatefulWidget {
@@ -240,7 +241,9 @@ class _EditPlaylistDialogState extends ConsumerState<EditPlaylistDialog> {
       }
     } catch (e) {
       setState(() {
-        _error = e.toString().replaceFirst('Exception: ', '');
+        // The address may contain the login.
+        _error = AppLogger.redactUrl(e.toString())
+            .replaceFirst('Exception: ', '');
       });
     } finally {
       if (mounted) {
