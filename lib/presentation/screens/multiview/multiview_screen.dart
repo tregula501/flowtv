@@ -4,12 +4,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../../../core/themes/flow_colors.dart';
 import '../../../core/themes/motion.dart';
 import '../../../data/datasources/local/drift/app_database.dart' show Channel;
 import '../../../l10n/app_localizations.dart';
 import '../../providers/multiview_provider.dart';
 import '../../providers/channel_provider.dart';
-import '../../widgets/common/entrance.dart';
 import '../../widgets/common/skeleton.dart';
 
 class MultiViewScreen extends ConsumerStatefulWidget {
@@ -277,17 +277,16 @@ class _MultiViewTileState extends State<_MultiViewTile> {
         ),
         child: Stack(
           children: [
-            // Video or empty state
-            if (widget.slot.channel != null && widget.slot.videoController != null)
+            if (widget.slot.channel == null)
+              _buildEmptySlot()
+            else if (widget.slot.videoController != null)
               Video(
                 controller: widget.slot.videoController!,
                 controls: NoVideoControls,
                 // It pauses by itself when the app goes to the background, and
                 // there is no play button here.
                 resumeUponEnteringForegroundMode: true,
-              )
-            else
-              _buildEmptySlot(),
+              ),
 
             // Buffering indicator
             if (widget.slot.isBuffering)
@@ -305,7 +304,7 @@ class _MultiViewTileState extends State<_MultiViewTile> {
                 duration: MotionTokens.fast,
                 switchInCurve: MotionTokens.toggle,
                 switchOutCurve: MotionTokens.toggle,
-                child: (_isHovered || widget.slot.channel == null)
+                child: _isHovered && widget.slot.channel != null
                     ? _buildControlsOverlay()
                     : const SizedBox.shrink(),
               ),
@@ -385,39 +384,41 @@ class _MultiViewTileState extends State<_MultiViewTile> {
     );
   }
 
+  /// All of it can be pressed. The number is in the corner already.
   Widget _buildEmptySlot() {
     final l10n = AppLocalizations.of(context)!;
-    return Container(
-      // Keyed so this placeholder keeps a stable identity and cross-fades under
-      // the Video sibling without ever rebuilding it.
-      key: const ValueKey('multiview-empty-slot'),
-      color: Colors.grey.shade900,
-      child: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              Icons.tv_off,
-              size: 48,
-              color: Colors.grey.shade600,
-            ).animatedReveal(context),
-            const SizedBox(height: 8),
-            Text(
-              l10n.slot(widget.slot.index + 1),
-              style: TextStyle(
-                color: Colors.grey.shade600,
-                fontSize: 16,
+    final colors = FlowColors.of(context);
+    return Positioned.fill(
+      child: MergeSemantics(
+        child: Semantics(
+          button: true,
+          label: l10n.slot(widget.slot.index + 1),
+          child: Material(
+            color: colors.card,
+            child: InkWell(
+              onTap: widget.onAddChannel,
+              child: Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: 8,
+                    children: [
+                      Icon(
+                        Icons.add_circle_outline,
+                        size: 48,
+                        color: colors.accent,
+                      ),
+                      Text(
+                        l10n.addChannel,
+                        style: TextStyle(color: colors.muted, fontSize: 16),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
-            const SizedBox(height: 4),
-            Text(
-              l10n.addChannel,
-              style: TextStyle(
-                color: Colors.grey.shade700,
-                fontSize: 12,
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -451,42 +452,32 @@ class _MultiViewTileState extends State<_MultiViewTile> {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            if (widget.slot.channel == null)
-              // Add channel button
-              IconButton(
-                icon: const Icon(Icons.add_circle_outline, size: 48),
-                color: Colors.white,
-                onPressed: widget.onAddChannel,
-                tooltip: l10n.addChannel,
-              )
-            else ...[
-              // Set audio active button
-              IconButton(
-                icon: Icon(
-                  widget.slot.isAudioActive ? Icons.volume_up : Icons.volume_off,
-                  size: 32,
-                ),
-                color: widget.slot.isAudioActive ? Colors.amber : Colors.white,
-                onPressed: widget.onSetAudioActive,
-                tooltip: l10n.setAudioActive,
+            // Set audio active button
+            IconButton(
+              icon: Icon(
+                widget.slot.isAudioActive ? Icons.volume_up : Icons.volume_off,
+                size: 32,
               ),
-              const SizedBox(width: 16),
-              // Change channel button
-              IconButton(
-                icon: const Icon(Icons.swap_horiz, size: 32),
-                color: Colors.white,
-                onPressed: widget.onAddChannel,
-                tooltip: l10n.changeChannel,
-              ),
-              const SizedBox(width: 16),
-              // Remove channel button
-              IconButton(
-                icon: const Icon(Icons.close, size: 32),
-                color: Colors.red.shade300,
-                onPressed: widget.onRemoveChannel,
-                tooltip: l10n.removeChannel,
-              ),
-            ],
+              color: widget.slot.isAudioActive ? Colors.amber : Colors.white,
+              onPressed: widget.onSetAudioActive,
+              tooltip: l10n.setAudioActive,
+            ),
+            const SizedBox(width: 16),
+            // Change channel button
+            IconButton(
+              icon: const Icon(Icons.swap_horiz, size: 32),
+              color: Colors.white,
+              onPressed: widget.onAddChannel,
+              tooltip: l10n.changeChannel,
+            ),
+            const SizedBox(width: 16),
+            // Remove channel button
+            IconButton(
+              icon: const Icon(Icons.close, size: 32),
+              color: Colors.red.shade300,
+              onPressed: widget.onRemoveChannel,
+              tooltip: l10n.removeChannel,
+            ),
           ],
         ),
       ),
