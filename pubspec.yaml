@@ -52,7 +52,7 @@ dependencies:
   flutter_chrome_cast: '>=1.4.8 <1.5.0' # 1.5 needs compileSdk 37
 
   # Secure credential storage
-  flutter_secure_storage: ^10.0.0
+  flutter_secure_storage: ^10.3.4
 
   # App version shown on the About page
   package_info_plus: ^9.0.0
