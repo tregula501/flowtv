@@ -3,6 +3,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/utils/pointers.dart';
 import '../../../domain/entities/guide.dart';
 import '../../providers/today_provider.dart';
 import '../common/skeleton.dart';
@@ -209,8 +210,7 @@ class _GridRowState extends ConsumerState<GridRow> with GridHours {
 
   Widget _buildStrip(List<Widget> programs) => MouseRegion(
         cursor: _hovered == null ? MouseCursor.defer : SystemMouseCursors.click,
-        // Not onEnter: the rows also move below something that is not a mouse but
-        // passes for one, and would stay highlighted.
+        onEnter: _onMouse,
         onHover: _onMouse,
         onExit: (_) => _onMouse(null),
         // The row takes all presses. That is a lot less than something to
@@ -265,6 +265,7 @@ class _GridRowState extends ConsumerState<GridRow> with GridHours {
   }
 
   void _onMouse(PointerEvent? event) {
+    if (event != null && !isFromMouse(event)) return;
     _mouseX = event?.localPosition.dx;
     _hover();
   }

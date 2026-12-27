@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/themes/flow_colors.dart';
 import '../../../core/themes/motion.dart';
+import '../../../core/utils/pointers.dart';
 import '../../../domain/entities/guide.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../providers/guide_provider.dart';
@@ -288,6 +289,7 @@ class _TableState extends ConsumerState<_Table> {
       _rows.controller.position.isScrollingNotifier.value;
 
   void _onMouse(PointerEvent event) {
+    if (!isFromMouse(event)) return;
     _mouse = event.localPosition;
     _mouseMovedAt = ref.read(nowProvider);
   }
@@ -476,6 +478,7 @@ class _TableState extends ConsumerState<_Table> {
                   Expanded(
                     child: MouseRegion(
                       opaque: false,
+                      onEnter: _onMouse,
                       onHover: _onMouse,
                       onExit: (_) => _mouse = null,
                       child: Stack(
