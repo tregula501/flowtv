@@ -8,6 +8,7 @@ import '../../../core/themes/flow_colors.dart';
 import '../../../domain/entities/sport_event.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../providers/today_provider.dart';
+import '../common/list_place.dart';
 import 'event_labels.dart';
 import 'event_tile.dart';
 import 'feed_bar.dart' show DoubleClickFilter, openEvent;
@@ -174,6 +175,10 @@ class SliverEvents extends StatelessWidget {
   /// See [startLabel].
   final bool showDay;
 
+  /// How the cards are laid out.
+  static SliverGridDelegate gridIn(BuildContext context) =>
+      MinWidthGridDelegate(minWidth: 280, height: EventCard.heightIn(context));
+
   @override
   Widget build(BuildContext context) {
     if (compact) {
@@ -183,12 +188,9 @@ class SliverEvents extends StatelessWidget {
       );
     }
     return SliverPadding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.symmetric(horizontal: ListSection.margin),
       sliver: SliverGrid.builder(
-        gridDelegate: MinWidthGridDelegate(
-          minWidth: 280,
-          height: EventCard.heightIn(context),
-        ),
+        gridDelegate: gridIn(context),
         itemCount: events.length,
         itemBuilder: _item,
       ),
@@ -263,6 +265,11 @@ class SliverHeading extends StatelessWidget {
   /// The space above it.
   final double top;
   final bool compact;
+
+  /// The least it can be on a wide page. The font decides whether a line gets a
+  /// pixel more.
+  static double heightIn(BuildContext context, {double top = 14}) =>
+      top + (MediaQuery.textScalerOf(context).scale(16) * 1.35).floor() + 14;
 
   @override
   Widget build(BuildContext context) {

@@ -10,8 +10,12 @@ import '../themes/motion.dart';
 /// Presentation-only: this never touches playback. Do NOT use it for any
 /// in-place fullscreen / PiP swap that mounts-unmounts a media_kit Video — it is
 /// only for pushing a brand-new screen onto the navigator.
-Route<T> fadeThroughRoute<T>(Widget page) {
+///
+/// With [barrierDismissible], Esc closes the page. Not for a page that handles
+/// Esc itself: it would close twice.
+Route<T> fadeThroughRoute<T>(Widget page, {bool barrierDismissible = false}) {
   return PageRouteBuilder<T>(
+    barrierDismissible: barrierDismissible,
     transitionDuration: MotionTokens.base,
     reverseTransitionDuration: MotionTokens.base,
     pageBuilder: (context, animation, secondaryAnimation) => page,

@@ -12,6 +12,7 @@ import '../providers/playlist_provider.dart';
 import '../providers/today_provider.dart';
 import '../screens/multiview/multiview_screen.dart';
 import '../screens/settings/settings_screen.dart';
+import 'common/anchored_list.dart' show pageTopProvider;
 import 'common/flow_logo.dart';
 import 'today/event_labels.dart';
 import 'today/event_tile.dart';
@@ -149,24 +150,39 @@ class CategorySidebar extends ConsumerWidget {
     final isSearching = ref.watch(isSearchingProvider);
     final selected = ref.watch(selectedGroupProvider);
 
-    Widget list(String? group, String label, {IconData? icon, int? count}) =>
+    Widget list(String? group, String label, {IconData? icon, int? count}) {
+      final isOpen = group == selected && !isSearching;
+      return _SidebarRow(
+        label: label,
+        icon: icon,
+        count: count,
+        isNarrow: isNarrow,
+        isSelected: isOpen,
+        onTap: () {
+          // The guide has a button of its own that takes it back.
+          ref
+              .read(pageTopProvider.notifier)
+              .press(isOpen: isOpen && group != guideFilterKey);
+          ref.read(selectedGroupProvider.notifier).select(group);
+          onSelected?.call();
+        },
+      );
+    }
+
+    Widget screen(
+      String label,
+      IconData icon,
+      Widget page, {
+      bool closesWithEsc = false,
+    }) =>
         _SidebarRow(
           label: label,
           icon: icon,
-          count: count,
           isNarrow: isNarrow,
-          isSelected: group == selected && !isSearching,
-          onTap: () {
-            ref.read(selectedGroupProvider.notifier).select(group);
-            onSelected?.call();
-          },
-        );
-
-    Widget screen(String label, IconData icon, Widget page) => _SidebarRow(
-          label: label,
-          icon: icon,
-          isNarrow: isNarrow,
-          onTap: () => Navigator.push(context, fadeThroughRoute<void>(page)),
+          onTap: () => Navigator.push(
+            context,
+            fadeThroughRoute<void>(page, barrierDismissible: closesWithEsc),
+          ),
         );
 
     final top = [
@@ -216,7 +232,12 @@ class CategorySidebar extends ConsumerWidget {
             ),
             const Divider(height: 1),
             screen(l10n.multiView, Icons.window_outlined, const MultiViewScreen()),
-            screen(l10n.settings, Icons.settings_outlined, const SettingsScreen()),
+            screen(
+              l10n.settings,
+              Icons.settings_outlined,
+              const SettingsScreen(),
+              closesWithEsc: true,
+            ),
           ],
         ),
       ),

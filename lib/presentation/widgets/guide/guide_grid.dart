@@ -13,9 +13,11 @@ import '../../../core/themes/motion.dart';
 import '../../../core/utils/pointers.dart';
 import '../../../domain/entities/guide.dart';
 import '../../../l10n/app_localizations.dart';
+import '../../providers/channel_provider.dart';
 import '../../providers/guide_provider.dart';
 import '../../providers/today_provider.dart';
 import '../common/app_error_view.dart';
+import '../common/list_place.dart';
 import '../today/event_tile.dart' show spacePresses;
 import 'grid_drag.dart';
 import 'grid_header.dart';
@@ -40,14 +42,18 @@ class GuideGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-        builder: (_, constraints) => _Table(width: constraints.maxWidth),
+        builder: (_, constraints) => _Table(
+          width: constraints.maxWidth,
+          height: constraints.maxHeight,
+        ),
       );
 }
 
 class _Table extends ConsumerStatefulWidget {
-  const _Table({required this.width});
+  const _Table({required this.width, required this.height});
 
   final double width;
+  final double height;
 
   @override
   ConsumerState<_Table> createState() => _TableState();
@@ -67,7 +73,16 @@ class _TableState extends ConsumerState<_Table> {
   late final GridPlace _place;
   late final GuideStandNotifier _stand;
   late final GridMover _time;
-  late final GridMover _rows;
+
+  /// Where [_rows] is, for the stations of [_playlistId] that are shown.
+  late ListPlace _rowPlace;
+  int? _playlistId;
+  bool _hasRows = false;
+
+  /// Not before the first build, which finds out where to start.
+  late final GridMover _rows = GridMover(initial: _rowPlace.offset)
+    ..controller.addListener(
+        () => _rowPlace.scrollTo(_rows.controller.offset));
 
   /// The first time that can be scrolled to.
   late DateTime _start;
@@ -126,18 +141,12 @@ class _TableState extends ConsumerState<_Table> {
     _origin = _start = ref.read(guideSpanProvider).from;
     _place = ref.read(gridPlaceProvider);
     _stand = ref.read(guideStandProvider.notifier);
-    if (_place.filter != ref.read(guideFilterProvider) ||
-        _place.playlistId != _playlistIdOf(_stations)) {
-      _startAtTop();
-    }
-
+    _rowPlace = _findRowPlace();
     _time = GridMover(onStopped: () {
       // It may not have got where it was going to.
       if (mounted && _time.controller.hasClients) _keepPlace();
     });
-    _rows = GridMover(initial: _place.top);
     _time.controller.addListener(_onTimeMoved);
-    _rows.controller.addListener(() => _place.top = _rows.controller.offset);
     _infoButtonFocus.addListener(() => setState(() {}));
     _lifecycle = AppLifecycleListener(
       onHide: () => _hiddenAt = ref.read(nowProvider),
@@ -162,14 +171,14 @@ class _TableState extends ConsumerState<_Table> {
   static int? _playlistIdOf(List<GuideStation> stations) =>
       stations.firstOrNull?.channel.playlistId;
 
-  void _startAtTop() => _place
-    ..filter = ref.read(guideFilterProvider)
-    ..playlistId = _playlistIdOf(_stations)
-    ..top = 0;
+  ListPlace _findRowPlace() => _place.rowsOf(
+        _playlistId = _playlistIdOf(_stations),
+        ref.read(guideFilterProvider),
+      );
 
   /// There are other stations now.
   void _goToTop() {
-    _startAtTop();
+    _rowPlace = _findRowPlace()..startAtTop();
     _row = 0;
     _program = null;
     // After a refresh, that can happen in the middle of a frame.
@@ -178,6 +187,24 @@ class _TableState extends ConsumerState<_Table> {
         _rows.moveTo(0, isAnimated: false);
       }
     });
+  }
+
+  /// The table may start with the station that a list has shown last. After
+  /// that, only the user moves it.
+  void _placeRows(List<GuideStation> stations) {
+    final rows = guideRows(
+      stations,
+      header: _metrics.headerHeight,
+      rowHeight: _metrics.rowHeight,
+    );
+    if (_hasRows) {
+      _rowPlace.stay(rows, viewport: widget.height);
+      return;
+    }
+    _hasRows = true;
+    _rowPlace
+      ..play(rowsWith(ref.read(currentChannelProvider), stations))
+      ..follow(rows, viewport: widget.height);
   }
 
   /// Where the table stands for the chosen time.
@@ -406,7 +433,7 @@ class _TableState extends ConsumerState<_Table> {
     ref.listen(guideFilterProvider, (_, _) => _goToTop());
     ref.listen(visibleStationsProvider.select(_playlistIdOf), (_, playlistId) {
       // There are none for a moment when the playlist changes.
-      if (playlistId != null && playlistId != _place.playlistId) _goToTop();
+      if (playlistId != null && playlistId != _playlistId) _goToTop();
     });
     ref.listen(nowProvider, (_, _) {
       // The end of the guide may move on with it.
@@ -425,6 +452,7 @@ class _TableState extends ConsumerState<_Table> {
           .addPostFrameCallback((_) => _followClock(hasOtherWidth: true));
     }
     _metrics = metrics;
+    _placeRows(stations);
 
     final left = _left ??= _firstLeft(metrics);
     // It moves on every half hour. That must not push away what the user is

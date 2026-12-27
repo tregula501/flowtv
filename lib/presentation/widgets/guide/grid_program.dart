@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/themes/flow_colors.dart';
+import '../../../data/datasources/local/drift/app_database.dart' show Channel;
 import '../../../domain/entities/guide.dart';
 import '../../../l10n/app_localizations.dart';
+import '../../providers/channel_provider.dart';
 import '../../providers/today_provider.dart';
 import '../channel_grid.dart' show iconButtonStyle;
 import '../today/event_card.dart' show cardLineHeight;
@@ -22,6 +24,7 @@ class GridProgram extends StatelessWidget {
     required this.phase,
     required this.left,
     required this.width,
+    required this.isStationOf,
     required this.onOpen,
     required this.onShowDetails,
     this.isPressed = false,
@@ -37,6 +40,9 @@ class GridProgram extends StatelessWidget {
   /// Where it is on the table.
   final double left;
   final double width;
+
+  /// Whether a channel belongs to the station of this program.
+  final bool Function(Channel? channel) isStationOf;
 
   final VoidCallback onOpen;
   final VoidCallback onShowDetails;
@@ -66,7 +72,7 @@ class GridProgram extends StatelessWidget {
       onShowDetails: hasButton ? onShowDetails : null,
       buttonFocus: infoButtonFocus,
     );
-    Widget block(GridNow? now) => GridSlot(
+    Widget block(GridNow? now, {bool isPlaying = false}) => GridSlot(
           left: left,
           width: width,
           child: GridBlock(
@@ -78,7 +84,9 @@ class GridProgram extends StatelessWidget {
             ),
             border: hasFocus
                 ? BorderSide(color: foreground, width: 2)
-                : BorderSide(color: colors.cardBorder),
+                : isPlaying
+                    ? BorderSide(color: colors.accent, width: 2)
+                    : BorderSide(color: colors.cardBorder),
             now: now,
             label: [
               entry.title,
@@ -99,11 +107,14 @@ class GridProgram extends StatelessWidget {
       builder: (context, ref, _) {
         final elapsed = ref.watch(nowProvider).difference(entry.start);
         final length = entry.end.difference(entry.start);
-        return block((
-          elapsed: width * elapsed.inMicroseconds / length.inMicroseconds,
-          color: colors.accent,
-          lineColor: colors.live,
-        ));
+        return block(
+          (
+            elapsed: width * elapsed.inMicroseconds / length.inMicroseconds,
+            color: colors.accent,
+            lineColor: colors.live,
+          ),
+          isPlaying: ref.watch(currentChannelProvider.select(isStationOf)),
+        );
       },
     );
   }

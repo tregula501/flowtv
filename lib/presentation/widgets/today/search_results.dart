@@ -3,11 +3,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/themes/flow_colors.dart';
 import '../../../data/datasources/local/drift/app_database.dart' show Channel;
+import '../../../domain/entities/sport_event.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../providers/channel_provider.dart';
 import '../../providers/today_provider.dart';
 import '../channel_grid.dart';
+import '../common/anchored_list.dart';
 import '../common/app_error_view.dart';
+import '../common/list_place.dart';
 import '../common/skeleton.dart';
 import 'event_card.dart';
 import 'event_tile.dart';
@@ -42,29 +45,76 @@ class SearchResults extends ConsumerWidget {
       return _NothingFound(query: query);
     }
 
+    final page = CustomScrollView(
+      primary: true,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      slivers: [
+        if (events.isNotEmpty) ...[
+          SliverHeading(l10n.games, count: events.length, compact: compact),
+          SliverEvents(events: events, compact: compact),
+        ],
+        if (channels.isNotEmpty) ...[
+          SliverHeading(
+            l10n.channels,
+            count: channels.length,
+            compact: compact,
+          ),
+          _SliverChannels(channels: channels, compact: compact),
+        ],
+        const SliverPadding(padding: EdgeInsets.only(bottom: 16)),
+      ],
+    );
     return Shortcuts(
       shortcuts: spacePresses,
-      child: CustomScrollView(
+      child: AnchoredList(
         // Another search starts at the top again.
-        key: PageStorageKey('search $query'),
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        slivers: [
-          if (events.isNotEmpty) ...[
-            SliverHeading(l10n.games, count: events.length, compact: compact),
-            SliverEvents(events: events, compact: compact),
-          ],
-          if (channels.isNotEmpty) ...[
-            SliverHeading(
-              l10n.channels,
-              count: channels.length,
-              compact: compact,
-            ),
-            _SliverChannels(channels: channels, compact: compact),
-          ],
-          const SliverPadding(padding: EdgeInsets.only(bottom: 16)),
-        ],
+        id: 'search $query',
+        layout: compact ? null : _layoutOf(context, ref, events, channels),
+        playing: () => {
+          if (ref.read(currentEventProvider) case final event?)
+            ('games', event.id),
+          if (ref.read(currentChannelProvider) case final channel?)
+            ('channels', channel.id),
+        },
+        child: page,
       ),
     );
+  }
+
+  ListLayout Function(double width) _layoutOf(
+    BuildContext context,
+    WidgetRef ref,
+    List<SportEvent> events,
+    List<Channel> channels,
+  ) {
+    final heading = SliverHeading.heightIn(context);
+    final eventGrid = SliverEvents.gridIn(context);
+    final channelGrid = channelGridDelegate(context);
+    final idle = ref.watch(idleChannelIdsProvider);
+    final channelItems = [
+      for (final channel in channels) channelItem(channel, idle),
+    ];
+    return (width) => ListLayout(
+          [
+            if (events.isNotEmpty)
+              ListSection.grid(
+                'games',
+                [for (final event in events) event.id],
+                above: heading,
+                delegate: eventGrid,
+                width: width,
+              ),
+            if (channels.isNotEmpty)
+              ListSection.grid(
+                'channels',
+                channelItems,
+                above: heading,
+                delegate: channelGrid,
+                width: width,
+              ),
+          ],
+          below: 16,
+        );
   }
 }
 
@@ -116,7 +166,7 @@ class _SliverChannels extends ConsumerWidget {
       return SliverList.builder(itemCount: channels.length, itemBuilder: item);
     }
     return SliverPadding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.symmetric(horizontal: ListSection.margin),
       sliver: SliverGrid.builder(
         gridDelegate: channelGridDelegate(context),
         itemCount: channels.length,

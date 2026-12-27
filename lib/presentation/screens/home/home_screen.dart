@@ -74,6 +74,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with HomeSearch {
     return true;
   }
 
+  @override
+  bool goToToday() {
+    if (ref.read(selectedGroupProvider) == todayFilterKey) return false;
+    ref.read(selectedGroupProvider.notifier).select(todayFilterKey);
+    return true;
+  }
+
   /// To be called when there is no picture on this page any more. Otherwise the
   /// next one, maybe much later, would start in fullscreen.
   void _leaveFullscreen() {
@@ -739,7 +746,8 @@ class _DetailLine extends StatelessWidget {
       );
 }
 
-/// Downloads the list again, for games that were added since.
+/// Downloads the list again, for games that were added since. Also shows a
+/// download that was started elsewhere.
 class _RefreshButton extends ConsumerStatefulWidget {
   const _RefreshButton();
 
@@ -762,8 +770,10 @@ class _RefreshButtonState extends ConsumerState<_RefreshButton> {
 
   @override
   Widget build(BuildContext context) {
+    final isLoading = _isUpdating ||
+        ref.watch(playlistProgressProvider.select((state) => state.isLoading));
     return IconButton(
-      icon: _isUpdating
+      icon: isLoading
           ? const SizedBox.square(
               dimension: 16,
               child: CircularProgressIndicator(strokeWidth: 2),
@@ -773,7 +783,8 @@ class _RefreshButtonState extends ConsumerState<_RefreshButton> {
       color: FlowColors.of(context).muted,
       tooltip: AppLocalizations.of(context)!.refreshList,
       style: iconButtonStyle(context),
-      onPressed: _isUpdating ? null : _update,
+      // Without an action, it would lose the keyboard.
+      onPressed: isLoading ? () {} : _update,
     );
   }
 }
