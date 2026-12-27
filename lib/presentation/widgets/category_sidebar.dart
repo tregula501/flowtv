@@ -12,6 +12,7 @@ import '../providers/playlist_provider.dart';
 import '../providers/today_provider.dart';
 import '../screens/multiview/multiview_screen.dart';
 import '../screens/settings/settings_screen.dart';
+import 'common/flow_logo.dart';
 import 'today/event_labels.dart';
 import 'today/event_tile.dart';
 
@@ -234,11 +235,7 @@ class _Header extends ConsumerWidget {
     final name =
         ref.watch(activePlaylistProvider.select((playlist) => playlist?.name)) ??
             AppLocalizations.of(context)!.appTitle;
-    final icon = Icon(
-      Icons.live_tv,
-      size: 22,
-      color: FlowColors.of(context).accent,
-    );
+    const icon = FlowLogo();
     return Container(
       constraints: const BoxConstraints(minHeight: 56),
       padding: EdgeInsets.symmetric(horizontal: isNarrow ? 0 : 16),

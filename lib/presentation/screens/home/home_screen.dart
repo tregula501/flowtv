@@ -22,6 +22,7 @@ import '../../widgets/add_playlist_dialog.dart';
 import '../../widgets/category_sidebar.dart';
 import '../../widgets/channel_grid.dart';
 import '../../widgets/common/app_error_view.dart';
+import '../../widgets/common/flow_logo.dart';
 import '../../widgets/common/press_shield.dart';
 import '../../widgets/common/entrance.dart';
 import '../../widgets/today/search_results.dart';
@@ -313,11 +314,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with HomeSearch {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(
-            Icons.live_tv,
-            size: 80,
-            color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.5),
-          ).animatedReveal(context),
+          const FlowLogo(size: 88).animatedReveal(context),
           const SizedBox(height: 24),
           Column(
             mainAxisSize: MainAxisSize.min,
