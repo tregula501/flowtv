@@ -1,7 +1,7 @@
 name: flowtv
-description: A cross-platform IPTV streaming application with EPG, DVR, and multi-view support.
+description: An IPTV player for Windows and Android with a TV guide, multi-view and casting.
 publish_to: 'none'
-version: 0.4.0+14
+version: 0.5.0+15
 
 environment:
   # Dependabot looks for packages that fit the newest Flutter allowed here, and

@@ -1,6 +1,6 @@
 # FlowTV Privacy Policy
 
-**Effective date:** March 15, 2026
+**Effective date:** December 27, 2026
 
 This privacy policy explains how FlowTV ("the app", "we", "our") handles your data. FlowTV is a free, open-source IPTV player developed by tregula501. The full source code is publicly available under the GPL v3 license at [github.com/tregula501/flowtv](https://github.com/tregula501/flowtv), so you can verify every claim in this policy yourself.
 
@@ -21,10 +21,9 @@ The following data is created and stored entirely on your device:
 | Data | Storage method | Purpose |
 |------|---------------|---------|
 | Xtream API usernames and passwords | Encrypted device storage (Android Keystore / iOS Keychain / OS-level secure storage) | Authenticating with your IPTV servers |
-| Playlist URLs (M3U) | Local SQLite database | Loading your channel lists |
+| Playlist and guide URLs (M3U, XMLTV), which may contain your login | Local SQLite database, not encrypted by the app | Loading your channel lists and guide |
 | Channel lists and EPG data | Local SQLite database | Displaying channels and TV guide |
 | Favorites and viewing history | Local SQLite database | Personalizing your experience |
-| User profiles | Local SQLite database | Supporting multiple users on one device |
 | App settings | Local SQLite database | Remembering your preferences |
 | Cached channel logos | Local image cache | Displaying logos without re-downloading |
 
@@ -32,7 +31,7 @@ The following data is created and stored entirely on your device:
 
 ## 3. Network Connections
 
-FlowTV connects to the internet only when you ask it to, and only to servers you have configured. Specifically:
+FlowTV connects only to servers that you have configured or that your playlists name. It does so when you watch something, and by itself to keep your playlists and the TV guide up to date. You can turn both of these updates off in the settings. Specifically:
 
 - **Your IPTV servers** -- to fetch playlists, EPG/guide data, and stream video content.
 - **Image URLs from your playlists/EPG** -- to download and cache channel logos.
@@ -67,7 +66,7 @@ We take reasonable steps to protect your data:
 Your data stays on your device for as long as you keep it there. You are in full control.
 
 **To delete your data:**
-- Remove individual playlists or profiles from within the app settings.
+- Remove individual playlists from within the app settings.
 - Clear the app's data through your device's system settings.
 - Uninstall the app.
 

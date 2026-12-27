@@ -95,7 +95,7 @@
   "epgRefresh24Hours": "24 hours",
 
   "about": "About",
-  "aboutDescription": "A cross-platform IPTV streaming application with EPG, DVR, and multi-view support.",
+  "aboutDescription": "An IPTV player with a TV guide, multi-view and casting.",
   "gplLicense": "GPL v3 License",
 
   "selectChannel": "Select a channel to start watching",

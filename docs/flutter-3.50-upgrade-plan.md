@@ -25,7 +25,7 @@ The bigger problem is not Flutter. The review found bugs that already lose data 
 
 ## Step 1: Fix what is already broken (on 3.41.2)
 
-Small separate PRs, each with tests. Line numbers are as of commit `1cd2983`. **Fixed on 2026-12-26**, except that casting still needs a test on a real TV.
+Small separate PRs, each with tests. Line numbers are as of commit `1cd2983`. **Fixed on 2026-12-26**, and part of version 0.5.0. Casting was tested on a real TV that day.
 
 | # | Bug | Where |
 |---|---|---|
@@ -90,7 +90,7 @@ Do not use 3.50.0 or 3.50.1. They crash on Windows.
 
 ## Features advertised but not there
 
-These are in the README or store listing today. The upgrade does not affect them. Build them or remove the claims.
+The README and the store listing named these until version 0.5.0, which removed the claims. The upgrade does not affect them.
 
 - **DVR recording:** code exists but no screen leads to it, and its ffmpeg settings would produce broken files
 - **Timeshift, PIN locks and profiles:** not implemented

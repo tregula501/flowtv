@@ -2,7 +2,7 @@
 
 > **Package:** io.github.tregula501.flowtv
 > **Category:** Video Players & Editors
-> **Version:** 0.3.7
+> **Version:** 0.5.0
 
 ---
 
@@ -37,29 +37,34 @@ IMPORTANT: FlowTV does not provide, host, or include any TV channels or streamin
 
 PLAYLIST SUPPORT
 Add your playlists and start watching in seconds:
- - M3U / M3U8 playlists via URL or local file
- - Xtream Codes API with secure login
+ - M3U / M3U8 playlists by their address
+ - Xtream Codes accounts (live channels) with secure login
  - Manage multiple playlists and switch between providers
- - Fast batch import with real-time progress tracking
+ - Refreshed automatically, with a clear message when a playlist cannot be loaded
+
+TODAY
+The app opens with the games that are on now, later today and tomorrow:
+ - Found in the channel names of your playlist and in the TV guide
+ - All channels that show a game in one place
 
 TV GUIDE (EPG)
-A full electronic program guide so you always know what's playing:
- - View current and upcoming programs at a glance
+What is on now and in the evenings to come:
+ - Only the stations of your playlist that have a guide
  - XMLTV-compatible guide with auto-refresh scheduling
  - Program progress indicators and detailed descriptions
- - Synced scrolling EPG grid for easy browsing
+ - A table on tablets, a list on phones
 
 MULTI-VIEW
 Watch up to 4 streams simultaneously on a single screen -- perfect for keeping an eye on multiple channels at once.
 
 CHROMECAST & CASTING
-Cast any stream to your Chromecast, Fire TV, or other Google Cast-compatible device. Automatic content detection ensures smooth playback on your big screen.
+Cast live channels to your Chromecast or a TV with Google Cast. The sound is converted for the TV where that is needed.
 
 FAVORITES & ORGANIZATION
  - Star your most-watched channels for instant access
  - Browse channels by category and group
- - Full-text search across channels and programs
- - Swipe between channels during playback for quick switching
+ - Search for teams, channels, categories and what is on now
+ - Recently watched channels at hand
 
 PRIVACY-FIRST DESIGN
  - No ads, no analytics, no tracking -- ever
@@ -69,14 +74,13 @@ PRIVACY-FIRST DESIGN
  - Open-source (GPL v3) -- verify the code yourself
 
 PLAYBACK FEATURES
- - Adaptive HLS/RTMP streaming with auto-quality
- - Configurable buffer size and auto-retry on connection loss
- - Screen wake lock during playback
- - Stream recording on supported platforms (desktop)
+ - Configurable buffer size and automatic reconnecting
+ - Waits for a free connection if your plan allows only a few at once
+ - The screen stays on during playback
 
 CLEAN, MODERN INTERFACE
  - Dark and light themes to suit your environment
- - Material Design 3 with smooth animations
+ - Material Design 3
  - Intuitive navigation designed for touch
 
 ━━━━━━━━━━━━━━━━━━━━━━

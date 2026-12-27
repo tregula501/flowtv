@@ -6,7 +6,7 @@
 # Prerequisites:
 #   - Flutter SDK on PATH
 #   - ADB at $LOCALAPPDATA/Android/Sdk/platform-tools
-#   - Fire HD 10 connected via USB with serial GN434J024192023F
+#   - Fire HD 10 connected via USB, its serial in FLOWTV_TABLET_SERIAL
 #   - sqlite3 CLI on PATH (ships with Git-for-Windows / MSYS2)
 
 set -euo pipefail
@@ -17,7 +17,7 @@ export MSYS_NO_PATHCONV=1
 ###############################################################################
 # Config
 ###############################################################################
-SERIAL="GN434J024192023F"
+SERIAL="${FLOWTV_TABLET_SERIAL:?set FLOWTV_TABLET_SERIAL to what adb devices shows}"
 ADB="$LOCALAPPDATA/Android/Sdk/platform-tools/adb"
 PKG="io.github.tregula501.flowtv"
 
