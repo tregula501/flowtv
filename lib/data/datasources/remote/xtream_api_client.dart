@@ -28,10 +28,10 @@ class XtreamUserInfo {
 
   factory XtreamUserInfo.fromJson(Map<String, dynamic> json) {
     return XtreamUserInfo(
-      username: json['username'] ?? '',
-      password: json['password'] ?? '',
-      status: json['status'] ?? '',
-      expDate: json['exp_date'] ?? '',
+      username: '${json['username'] ?? ''}',
+      password: '${json['password'] ?? ''}',
+      status: '${json['status'] ?? ''}',
+      expDate: '${json['exp_date'] ?? ''}',
       isTrial: json['is_trial'] == '1',
       activeCons: int.tryParse(json['active_cons']?.toString() ?? '0') ?? 0,
       maxConnections: int.tryParse(json['max_connections']?.toString() ?? '1') ?? 1,
@@ -283,11 +283,16 @@ class XtreamApiClient {
         return response.data as List<dynamic>;
       }
 
-      // Some servers wrap list responses in a map — return empty
-      AppLogger.warning(
-        'Xtream: $action returned ${response.data.runtimeType} instead of List',
-      );
-      return [];
+      // PHP servers send a list as a map when its keys have gaps, and an empty
+      // list as an empty map.
+      final data = response.data;
+      if (data is Map && data.keys.every((k) => int.tryParse('$k') != null)) {
+        return data.values.toList();
+      }
+
+      // Anything else is an error report, not an empty list. Taking it for one
+      // would delete every channel of the playlist.
+      throw ApiException('$action returned an unexpected answer');
     } on DioException catch (e) {
       AppLogger.error('Xtream API error', e);
       throw ApiException(
@@ -302,11 +307,22 @@ class XtreamApiClient {
   Future<XtreamUserInfo> authenticate() async {
     final response = await _request('get_user_info');
 
-    if (response['user_info'] == null) {
+    final userInfo = response['user_info'];
+    if (userInfo is! Map<String, dynamic>) {
       throw const ApiException('Authentication failed');
     }
+    // Servers report a wrong or expired login with a normal answer.
+    final status = '${userInfo['status'] ?? ''}';
+    if (const {'0', 'false'}.contains('${userInfo['auth'] ?? 1}') ||
+        const {'expired', 'banned', 'disabled'}
+            .contains(status.toLowerCase())) {
+      throw ApiException(
+        'The provider rejected the login'
+        '${status.isEmpty ? '' : ' (account status: $status)'}',
+      );
+    }
 
-    return XtreamUserInfo.fromJson(response['user_info']);
+    return XtreamUserInfo.fromJson(userInfo);
   }
 
   /// Get live TV categories
@@ -366,15 +382,19 @@ class XtreamApiClient {
         .toList();
   }
 
+  String get _login =>
+      '${Uri.encodeComponent(username)}/${Uri.encodeComponent(password)}';
+
   /// Build stream URL for live TV.
   ///
   /// Note: Xtream Codes protocol requires credentials in the URL path.
   /// This is inherent to the API standard and cannot be avoided.
   /// The [AppLogger] redacts credentials from logged URLs automatically.
+  /// They are encoded: a `/`, `?` or `#` in a password would break the address.
   String getLiveStreamUrl(int streamId, {String format = 'm3u8'}) {
     var url = serverUrl;
     if (!url.endsWith('/')) url += '/';
-    return '$url$username/$password/$streamId.$format';
+    return '${url}live/$_login/$streamId.$format';
   }
 
   /// Build stream URL for VOD.
@@ -382,7 +402,7 @@ class XtreamApiClient {
   String getVodStreamUrl(int streamId, {String format = 'm3u8'}) {
     var url = serverUrl;
     if (!url.endsWith('/')) url += '/';
-    return '${url}movie/$username/$password/$streamId.$format';
+    return '${url}movie/$_login/$streamId.$format';
   }
 
   /// Build stream URL for series episode.
@@ -390,6 +410,6 @@ class XtreamApiClient {
   String getSeriesStreamUrl(int streamId, {String format = 'm3u8'}) {
     var url = serverUrl;
     if (!url.endsWith('/')) url += '/';
-    return '${url}series/$username/$password/$streamId.$format';
+    return '${url}series/$_login/$streamId.$format';
   }
 }

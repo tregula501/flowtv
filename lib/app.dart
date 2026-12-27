@@ -28,9 +28,13 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
     with WidgetsBindingObserver {
   bool _wasPlayingBeforePause = false;
 
+  // Kept here because ref cannot be used in dispose.
+  late final EpgManager _epgManager;
+
   @override
   void initState() {
     super.initState();
+    _epgManager = ref.read(epgManagerProvider);
     WidgetsBinding.instance.addObserver(this);
     // Override Flutter's default red error screen with a user-friendly one
     ErrorWidget.builder = (FlutterErrorDetails details) {
@@ -64,7 +68,7 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
     };
     // Start EPG auto-refresh after first frame
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(epgManagerProvider).startAutoRefresh();
+      _epgManager.startAutoRefresh();
       _autoRefreshEmptyPlaylists();
       _autoRefreshPlaylistsOnLaunch();
     });
@@ -74,7 +78,7 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     // Stop EPG auto-refresh when app closes
-    ref.read(epgManagerProvider).stopAutoRefresh();
+    _epgManager.stopAutoRefresh();
     super.dispose();
   }
 
@@ -86,7 +90,9 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
     await Future.delayed(const Duration(seconds: 2));
     if (!mounted) return;
 
-    final enabled = ref.read(refreshPlaylistsOnLaunchProvider);
+    final enabled =
+        await ref.read(refreshPlaylistsOnLaunchProvider.notifier).saved;
+    if (!mounted) return;
     if (!enabled) {
       AppLogger.info('Refresh-on-launch disabled in settings — skipping');
       return;
@@ -101,7 +107,8 @@ class _FlowTVAppState extends ConsumerState<FlowTVApp>
       return;
     }
 
-    final ttlHours = ref.read(playlistRefreshHoursProvider);
+    final ttlHours = await ref.read(playlistRefreshHoursProvider.notifier).saved;
+    if (!mounted) return;
     try {
       await ref
           .read(playlistManagerProvider)
