@@ -299,6 +299,17 @@ Future<void> _goBack(WidgetTester tester) async {
   await tester.pump();
 }
 
+/// The first channel of the list of which nothing is cut off, and its height on
+/// the screen.
+({Channel channel, double top}) _firstTile(WidgetTester tester) {
+  final edge = tester.getTopLeft(find.byType(ChannelGrid)).dy;
+  for (final tile in tester.widgetList<ChannelTile>(find.byType(ChannelTile))) {
+    final top = tester.getTopLeft(find.byWidget(tile)).dy;
+    if (top >= edge) return (channel: tile.channel, top: top);
+  }
+  fail('There is none');
+}
+
 bool _isFullscreen(ProviderContainer container) =>
     container.read(playerControllerProvider).isFullscreen;
 
@@ -1238,7 +1249,7 @@ void main() {
       expect(tester.element(find.byType(PlayerScreen)), same(player));
     });
 
-    testWidgets('the list keeps its position when the player opens',
+    testWidgets('the pressed channel stays where it is when the player opens',
         (tester) async {
       final container = await _pump(
         tester,
@@ -1256,18 +1267,94 @@ void main() {
             matching: find.byType(Scrollable),
           ))
           .position;
-      position().jumpTo(900);
+      Finder tile(int i) => find.byWidgetPredicate(
+          (w) => w is ChannelTile && w.channel.name == 'Channel $i');
+      double topOf(int i) => tester.getTopLeft(tile(i)).dy;
+      void close() =>
+          container.read(currentChannelProvider.notifier).select(null);
+      Future<void> dragEdge(double dx) async {
+        final edge = tester.getTopLeft(find.byType(PlayerScreen)) +
+            const Offset(4, 300);
+        final mouse = await tester.startGesture(edge);
+        await mouse.moveBy(Offset(dx.sign * 20, 0));
+        await mouse.moveBy(Offset(dx - dx.sign * 20, 0));
+        await mouse.up();
+        await tester.pump();
+      }
+
+      position().jumpTo(2900);
       await tester.pump();
-      container
-          .read(currentChannelProvider.notifier)
-          .select(listedChannel(1001, 'Channel 1'));
+      final top = topOf(108);
+      await tester.tap(tile(108));
       await tester.pump();
-      expect(position().pixels, 900);
+      expect(find.byType(PlayerScreen), findsOneWidget);
+      expect(position().pixels, greaterThan(4000), reason: 'fewer columns');
+      expect(topOf(108), moreOrLessEquals(top));
 
       await _press(tester, LogicalKeyboardKey.keyF);
       expect(find.byType(ChannelGrid), findsNothing);
       await _press(tester, LogicalKeyboardKey.escape);
-      expect(position().pixels, 900);
+      expect(topOf(108), moreOrLessEquals(top));
+
+      final open = position().pixels;
+      await dragEdge(50);
+      expect(position().pixels, isNot(moreOrLessEquals(open)));
+      expect(topOf(108), moreOrLessEquals(top));
+      await dragEdge(-50);
+      expect(position().pixels, moreOrLessEquals(open));
+
+      close();
+      await tester.pump();
+      expect(topOf(108), moreOrLessEquals(top));
+      expect(position().pixels, moreOrLessEquals(2900));
+
+      // It is closed while the video covers the list.
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(tile(108));
+      await tester.pump();
+      await _press(tester, LogicalKeyboardKey.keyF);
+      close();
+      await tester.pump();
+      await tester.pump();
+      expect(topOf(108), moreOrLessEquals(top));
+
+      // Whoever scrolls is looking at something else.
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(tile(108));
+      await tester.pump();
+      position().jumpTo(position().pixels + 1000);
+      await tester.pump();
+      final first = _firstTile(tester);
+      close();
+      await tester.pump();
+      expect(topOf(first.channel.id - 1000), moreOrLessEquals(first.top));
+    });
+
+    testWidgets('and when a tablet is turned', (tester) async {
+      final container = await _pump(
+        tester,
+        const HomeScreen(),
+        size: _tablet,
+        platform: TargetPlatform.android,
+        channels: [
+          for (var i = 0; i < 200; i++) listedChannel(i + 1000, 'Channel $i'),
+        ],
+        events: [],
+      );
+      container.read(selectedGroupProvider.notifier).select(null);
+      await tester.pump();
+      await tester.drag(find.byType(ChannelGrid), const Offset(0, -700));
+      await tester.pump(const Duration(seconds: 1));
+      final first = _firstTile(tester);
+      for (final size in [_uprightTablet, _tablet, _uprightTablet, _tablet]) {
+        tester.view.physicalSize = size;
+        await tester.pump();
+        final tile = find.byWidgetPredicate(
+            (w) => w is ChannelTile && w.channel.id == first.channel.id);
+        expect(tester.getTopLeft(tile).dy, moreOrLessEquals(first.top),
+            reason: '$size');
+      }
+      expect(_firstTile(tester).channel, first.channel);
     });
   });
 
