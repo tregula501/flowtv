@@ -16,18 +16,36 @@ import 'channel_provider.dart';
 import 'epg_provider.dart';
 import 'playlist_provider.dart';
 
-/// The time the Today screen goes by. Moves on twice a minute.
+/// The time the Today screen goes by. Moves on twice a minute, together with the
+/// clock of the device.
 class NowNotifier extends Notifier<DateTime> {
+  Timer? _timer;
+
   @override
   DateTime build() {
-    final timer = Timer.periodic(const Duration(seconds: 30), (_) => update());
-    ref.onDispose(timer.cancel);
-    return clock.now();
+    ref.onDispose(() => _timer?.cancel());
+    return _tick();
   }
 
   /// Also called when the app returns to the front: timers stand still while
   /// a device sleeps.
-  void update() => state = clock.now();
+  void update() => state = _tick();
+
+  DateTime _tick() {
+    final now = clock.now();
+    final passed = Duration(
+      seconds: now.second % 30,
+      milliseconds: now.millisecond,
+    );
+    _timer?.cancel();
+    // A bit after the half minute. A moment before it, a game that starts then
+    // would have to wait for the next one.
+    _timer = Timer(
+      const Duration(seconds: 30, milliseconds: 20) - passed,
+      update,
+    );
+    return now;
+  }
 }
 
 final nowProvider = NotifierProvider<NowNotifier, DateTime>(NowNotifier.new);

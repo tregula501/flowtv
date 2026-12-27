@@ -415,17 +415,32 @@ void main() {
       expect(const Content<List<int>?>(null), isNot(const Content<List<int>?>([])));
     });
 
-    test('the time stops with the app', () {
+    test('the time goes with the clock, and stops with the app', () {
+      final start = DateTime(2026, 12, 26, 19, 59, 7, 300);
+      var slept = Duration.zero;
       fakeAsync((async) {
-        final container = ProviderContainer();
-        final times = <DateTime>[];
-        container.listen(nowProvider, (_, now) => times.add(now));
-        async.elapse(const Duration(minutes: 1));
-        expect(times, hasLength(2));
-        expect(times.last, clock.now());
-        container.dispose();
-        expect(async.periodicTimerCount, 0);
-        expect(async.nonPeriodicTimerCount, 0);
+        // Time passes in there, but no timer runs while the device sleeps.
+        withClock(Clock(() => async.getClock(start).now().add(slept)), () {
+          final container = ProviderContainer();
+          final times = <String>[];
+          container.listen(
+              nowProvider, (_, now) => times.add('$now'.substring(11, 19)));
+          async.elapse(const Duration(seconds: 53));
+          expect(times, ['19:59:30', '20:00:00']);
+          async.elapse(const Duration(minutes: 2));
+          expect(times, hasLength(6));
+          expect(times.last, '20:02:00');
+
+          slept = const Duration(minutes: 40, seconds: 11);
+          container.read(nowProvider.notifier).update();
+          expect(times.last, '20:42:11');
+          async.elapse(const Duration(seconds: 19));
+          expect(times.last, '20:42:30');
+
+          container.dispose();
+          expect(async.periodicTimerCount, 0);
+          expect(async.nonPeriodicTimerCount, 0);
+        });
       });
     });
 
