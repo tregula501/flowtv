@@ -320,6 +320,8 @@ final _pieceProvider = FutureProvider.autoDispose
         .getProgramsForTimeRange(start, start.add(_pieceLength));
   } catch (e) {
     AppLogger.warning('Could not read the TV guide: $e');
+    // Whoever opens the guide again should not find the same error.
+    link.close();
     rethrow;
   }
 });

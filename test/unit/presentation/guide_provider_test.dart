@@ -729,6 +729,32 @@ void main() {
       });
     });
 
+    for (final (guide, seconds) in [('open', 1), ('closed', 3)]) {
+      test('one that failed while the guide was $guide does not stay', () {
+        fakeAsync((async) {
+          final container = open();
+          _Programs look() {
+            final shown = container.listen(
+                guideProgramsProvider((from: first, to: first.add(_piece))),
+                (_, _) {});
+            async.elapse(const Duration(seconds: 2));
+            final programs = shown.read();
+            shown.close();
+            async.elapse(const Duration(seconds: 2));
+            return programs;
+          }
+
+          repository.pieces[first] = () => Future.delayed(
+              Duration(seconds: seconds), () => throw Exception('no'));
+          expect(look().hasError, guide == 'open');
+          repository.pieces[first] = () => [program('News', first, _hour)];
+          expect(titles(look().value?['arena']), ['News']);
+          container.dispose();
+          expect(async.nonPeriodicTimerCount, 0);
+        });
+      });
+    }
+
     test('one that is out of sight is not read again after a download', () {
       fakeAsync((async) {
         repository.pieces[first] = () => [program('Old', first, _hour)];
