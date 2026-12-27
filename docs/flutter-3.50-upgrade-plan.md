@@ -25,7 +25,7 @@ The bigger problem is not Flutter. The review found bugs that already lose data 
 
 ## Step 1: Fix what is already broken (on 3.41.2)
 
-Small separate PRs, each with a test. Line numbers are as of commit `1cd2983`.
+Small separate PRs, each with tests. Line numbers are as of commit `1cd2983`. **Fixed on 2026-12-26**, except that casting still needs a test on a real TV.
 
 | # | Bug | Where |
 |---|---|---|
@@ -42,7 +42,7 @@ Small separate PRs, each with a test. Line numbers are as of commit `1cd2983`.
 
 Also in this step: make CI build Android, and let a broken Windows build fail the run (`ci.yml` has `continue-on-error: true`).
 
-**Done when:** a favorite survives a refresh, fullscreen and Back work on both devices, and nothing plays after leaving a screen.
+**Done when:** a favorite survives a refresh, fullscreen and Back work on both devices, nothing plays after leaving a screen, and one channel has been cast to a TV for 10 minutes. Google switched its default Cast receiver to another HLS player between April and September 2026, so cast **before** step 2. Otherwise a change on the TV looks like an upgrade regression.
 
 ## Step 2: Flutter 3.50.4 and the Android toolchain only
 
@@ -52,7 +52,10 @@ Also in this step: make CI build Android, and let a broken Windows build fail th
 - `gradle.properties`: `android.newDsl=false`, `android.builtInKotlin=false` (Flutter adds these itself)
 - `app.dart:285`: `axisAlignment: -1` becomes `alignment: Alignment.topCenter`
 - `ci.yml`: all three Flutter pins to 3.50.4, plus a temporary `--no-fatal-infos`
+- `app/build.gradle.kts`: write `targetSdk = 36` instead of taking Flutter's default. 37 needs a new permission to reach devices on the home network, and casting is built on that
+- `pubspec.yaml`: raise the Dart limit from `<3.12.0`. It is there so that Dependabot only proposes packages that fit the Flutter in use
 - Use `flutter pub get`, not `pub upgrade`
+- Use JDK 21, and leave Android Studio as it is until this step is done
 
 Install 3.50.4 next to 3.41.2 instead of replacing it, so going back stays easy.
 
@@ -60,12 +63,13 @@ Install 3.50.4 next to 3.41.2 instead of replacing it, so going back stays easy.
 
 ## Step 3: Newest packages
 
-- **3a:** package_info_plus 10, wakelock_plus 1.8, flutter_secure_storage 11, drift 2.36, cached_network_image 4, shimmer 4. Remove `flutter_svg` and `collection` (unused).
-- **3b, on its own:** flutter_chrome_cast 2.0. Needs `android.builtInKotlin=true`, no `kotlin-android` plugin lines, and `compileSdk = 37`. Run `flutter clean` first. The coroutine workaround in `windows/CMakeLists.txt` can then go.
+- **3a:** package_info_plus 10, wakelock_plus 1.8, flutter_secure_storage 11, drift 2.36, flutter_riverpod 3.5, cached_network_image 4, shimmer 4. Remove `flutter_svg` and `collection` (unused). Check that `sqlite3` resolves to 3.3.1 or newer.
+- **3b, on its own:** flutter_chrome_cast 2.0. Needs `compileSdk = 37`. Delete `build/flutter_chrome_cast` first: after a version change its old output causes "Unresolved reference" errors in Kotlin. An earlier version of this plan blamed those on the Kotlin plugin and asked for `android.builtInKotlin=true`. That was wrong. The coroutine workaround in `windows/CMakeLists.txt` can then go.
+- **3c, on its own:** the ffmpeg used for casting, from 7.1.1 to [7.1.5](https://github.com/yearsyan/ffmpeg-android-build/releases/tag/v7.1.5-r2). It fixes known security holes.
 
 Keep `window_manager` at 0.5.2. Version 0.7 is a rewrite and can wait.
 
-**Done when:** 3a opens an existing database after an in-place install. 3b passes a real cast: connect, change channel, stop, reconnect.
+**Done when:** 3a opens an existing database after an in-place install. 3b and 3c pass a real cast: connect, change channel, stop, reconnect.
 
 ## Step 4: New Material library
 
@@ -78,9 +82,9 @@ After this step the project no longer works on 3.41.2.
 | Risk | Plan |
 |---|---|
 | **Windows graphics crash.** 3.50.x only partly fixes a known crash ([flutter#197238](https://github.com/flutter/flutter/issues/197238)). The full fix is due in the next stable, early 2027 | Passed a 4 minute stress test here. Keep the default renderer (Impeller), because the reported crashes on 3.50.2 were with it turned off. If it crashes in step 2, fall back to 3.47.9 |
-| **media_kit** has had no release since December 2025. Its repository is still active | Works today on both platforms. Fallbacks: pin to its repository, or a maintained fork |
+| **media_kit** has had no release since December 2025. Its repository is still active | Works today on both platforms. It brings FFmpeg 6.0 from 2023, and pinning to its repository does not change that. Watch for a release |
 | **Casting** depends on one small plugin and is untested on 3.50.4 | Upgrade it alone (step 3b) and test on a real TV |
-| **Going back.** An older app opening a newer database can leave it unable to open again | Copy `flowtv.db` before each step |
+| **Going back.** An older app opening a newer database can leave it unable to open again | Fixed with step 1. Copy `flowtv.db` before each step anyway |
 
 Do not use 3.50.0 or 3.50.1. They crash on Windows.
 
